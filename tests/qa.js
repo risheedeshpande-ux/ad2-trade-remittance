@@ -113,7 +113,6 @@ async function startServer() {
     await page.waitForSelector('h1:has-text("New outward request")');
     if (o.bene) await select('#or-bene', o.bene);
     await click(`[data-act="or-product"][data-id="${o.product}"]`);
-    if (o.lc) await setVal('#or-lcNumber', o.lc);
     if (o.purpose) await pickPurpose('or-purpose', o.purposeSearch || o.purpose, o.purpose);
     if (o.currency) await select('#or-currency', o.currency);
     for (const b of o.bills || []) {
@@ -244,7 +243,7 @@ async function startServer() {
         for (const h of links) await go(h);
       }
       const has = (k, label) => menus[k].includes(label);
-      check(has('AD2/MAKER', 'Applications to price') && has('AD2/MAKER', 'Verify payments') && has('AD2/MAKER', 'Verify disposals'), 'maker menu: price applications, verify payments and disposals');
+      check(has('AD2/MAKER', 'Customer applications') && has('AD2/MAKER', 'Verify payments') && has('AD2/MAKER', 'Verify disposals'), 'maker menu: price applications, verify payments and disposals');
       check(!has('AD2/MAKER', 'Authorise payments') && !has('AD2/MAKER', 'Applications to approve'), 'maker menu has no approval items');
       check(has('AD2/CHECKER', 'Authorise payments') && has('AD2/CHECKER', 'Accept bills') && has('AD2/CHECKER', 'Confirm knock-offs'), 'checker menu: authorise, accept bills, confirm knock-offs');
       check(!has('AD2/CHECKER', 'Applications to approve') && !has('AD2/CHECKER', 'SME applications'), 'checker no longer approves customers');
@@ -369,14 +368,14 @@ async function startServer() {
       check(await state(() => Engine.billAvailable(DB, bill('BL-24015'))) === 32750, 'rejection frees the whole bill again');
     });
 
-    await scenario('Outward', 'LC to a watchlist beneficiary scores High; Operations authorises, a second operations user releases', 'SME → Maker → Ops → Ops2', async () => {
+    await scenario('Outward', 'DIR to a watchlist beneficiary scores High; Operations authorises, a second operations user releases', 'SME → Maker → Ops → Ops2', async () => {
       await signAs('PUNEAUTO', 'SMEUSER');
       await go('#/sme/outward/new');
       const bene = await page.locator('#or-bene option', { hasText: 'Blocked Trading' }).getAttribute('value');
       await go('#/sme/outward');
       const cur = 'USD';
       const billId = await state(c => DB.bills.find(b => b.type === 'Import' && b.review === 'Accepted' && b.currency === c && Engine.billAvailable(DB, b) > 0 && b.smeId === ctxSmeId())?.id, cur);
-      const id = await newOutward({ bene, product: 'LC', lc: 'ILC/2026/0911', bills: [{ id: billId }], shot: 'lc-form' });
+      const id = await newOutward({ bene, product: 'DIR', bills: [{ id: billId }], shot: 'watchlist-form' });
       await signAs('AD2', 'MAKER'); await go('#/ad2/outward/' + id);
       await page.waitForSelector('.risk-High');
       check(true, 'the compliance panel shows High risk to AD2');
@@ -392,7 +391,7 @@ async function startServer() {
       check(!r.ok, 'the server refuses the same person releasing it');
       await signAs('AD2', 'OPS2'); await go('#/ad2/outward/' + id);
       await click('[data-act="or-execute"]'); await modalOk(); await page.waitForSelector('.modal .advice'); await closeModal();
-      check(/LC ILC/.test(await state(i => mt103(outwardRec(i)), id)), 'the MT103 carries the LC number');
+      check(/PURP\/S0102 DIR/.test(await state(i => mt103(outwardRec(i)), id)), 'the MT103 carries the purpose and product');
     });
 
     let airId;
@@ -811,7 +810,7 @@ async function startServer() {
         check(!r.ok && /above your limit of USD 5,000/.test(r.msg), 'a payment above the maker’s USD limit is refused with the limit named'); }
       await signAs('AD2', 'ADMIN'); await api('user.setLimit', { domainId: 'AD2', loginId: 'MAKER', limitUsd: null });
       await go('#/ad2/admin/onboarding');
-      await page.selectOption('[data-act="ob-rule"][data-id="coi"][data-c="Partnership"]', 'not-needed'); await toastSays(/Partnership is now not-needed/);
+      await page.selectOption('[data-act="ob-rule"][data-id="deed"][data-c="Partnership"]', 'not-needed'); await toastSays(/Partnership is now not-needed/);
       await go('#/ad2/admin/docs');
       await page.fill('#po-code', 'S0102'); await page.selectOption('#po-product', 'DIR'); await page.selectOption('#po-doc', 'boe'); await page.selectOption('#po-rule', 'waive');
       await click('[data-act="po-add"]'); await toastSays(/waived/);
@@ -1000,7 +999,7 @@ async function startServer() {
     await scenario('Onboarding', 'Digital: register, maker prices (select all, one margin, no charge), Compliance approves, the business trades', 'Applicant → Maker → Compliance → SME', async () => {
       await page.evaluate(() => { setSession(null); resetDrafts(); location.hash = '#/register'; render(); });
       await click('[data-act="ob-sample"]');
-      for (let i = 0; i < 7; i++) await click('[data-act="ob-next"]');
+      for (let i = 0; i < 9; i++) await click('[data-act="ob-next"]');
       await page.check('#declare'); await click('[data-act="ob-submit"]');
       await page.waitForSelector('.modal:has-text("Application submitted")');
       await modalOk(); await page.waitForSelector('h1:has-text("Application")');
@@ -1027,7 +1026,7 @@ async function startServer() {
       await signAs('AD2', 'SALES'); await go('#/ad2/dashboard');
       await click('[data-act="offline-app"]');
       await click('[data-act="ob-sample"]');
-      for (let i = 0; i < 7; i++) await click('[data-act="ob-next"]');
+      for (let i = 0; i < 9; i++) await click('[data-act="ob-next"]');
       await page.check('#declare'); await click('[data-act="ob-submit"]');
       await page.waitForSelector('.modal:has-text("Application captured")');
       check(/Domain ID/.test(await text('.modal')), 'Sales sees the Domain ID and Login ID the customer signs in with');
@@ -1072,7 +1071,7 @@ async function startServer() {
 
     await scenario('Onboarding', 'A duplicate PAN is flagged to the maker', 'Applicant → Maker', async () => {
       await page.evaluate(() => { setSession(null); location.hash = '#/login'; render(); });
-      const r = await page.evaluate(() => send('onboarding.submit', { application: { ...sampleBusiness(), domainId: 'DUPTEST1', pan: 'AAFCM4521K', loginId: 'ADMIN' }, password: 'Welcome2026' })
+      const r = await page.evaluate(() => (b => send('onboarding.submit', { application: { ...b, premisesPhotos: b.edd, domainId: 'DUPTEST1', pan: 'AAFCM4521K', loginId: 'ADMIN' }, password: 'Welcome2026' }))(sampleBusiness())
         .then(x => x).catch(e => ({ err: e.message })));
       if (r.err) throw new Error(r.err);
       await signAs('AD2', 'MAKER'); await go('#/ad2/applications/' + r.smeId);
@@ -1210,11 +1209,31 @@ async function startServer() {
 
     await scenario('Platform', 'A half-filled registration survives a reload', 'Applicant', async () => {
       await page.evaluate(() => { setSession(null); resetDrafts(); location.hash = '#/register'; render(); });
-      await page.waitForSelector('#ob-legalName');
-      await page.fill('#ob-legalName', 'Konkan Cashew Traders'); await page.locator('#ob-legalName').dispatchEvent('input');
-      await page.reload(); await page.waitForSelector('#ob-legalName'); await wait(300);
-      check(await page.inputValue('#ob-legalName') === 'Konkan Cashew Traders', 'the draft is restored after a reload');
+      await page.waitForSelector('#ob-constitution');
+      await page.selectOption('#ob-constitution', 'Partnership'); await wait(200);
+      await page.reload(); await page.waitForSelector('#ob-constitution'); await wait(300);
+      check(await page.inputValue('#ob-constitution') === 'Partnership', 'the draft is restored after a reload');
       await click('[data-act="ob-restart"]');
+    });
+
+    await scenario('Onboarding', 'Constitution first: the documents follow it, a board resolution lists the directors, and two of three need KYC', 'Applicant', async () => {
+      await page.evaluate(() => { setSession(null); resetDrafts(); location.hash = '#/login'; render(); });
+      await page.click('.login-door a[href="#/register"]'); await page.waitForSelector('#ob-constitution');
+      check(true, 'the Register link on the sign-in page opens registration (not swallowed by the sign-in form)');
+      await click('[data-act="ob-next"]'); await toastSays(/constituted first/);
+      await page.selectOption('#ob-constitution', 'Proprietorship'); await wait(150); await click('[data-act="ob-next"]');
+      check(await tmpCount('[data-act="doc-pick"][data-scope="ob"][data-id="propPan"]') === 1 && await tmpCount('[data-act="doc-pick"][data-scope="ob"][data-id="coi"]') === 0,
+        'a proprietorship is asked for the proprietor’s PAN, not a certificate of incorporation');
+      await click('[data-act="ob-back"]'); await page.selectOption('#ob-constitution', 'Private Limited'); await wait(150); await click('[data-act="ob-next"]');
+      await click('[data-act="doc-sample"][data-scope="ob"][data-id="coi"]'); await toastSays(/Filled in: legal name/);
+      await click('[data-act="doc-sample"][data-scope="ob"][data-id="board"]');
+      check(await state(() => DRAFT.directors.length) === 3, 'the board resolution lists three directors on the Directors page');
+      check(await state(() => !!DRAFT.legalName && !!DRAFT.regNumber && Engine.registryCheck('cin', DRAFT.regNumber).ok), 'the certificate filled in a legal name and a CIN that passes the registry check');
+      await page.evaluate(() => { DRAFT.step = 4; render(); });
+      check(/0 of 2/.test(await page.locator('.card-body .note').first().textContent()), 'KYC is asked for two of the directors, not all three');
+      await click('[data-act="doc-sample"][data-scope="obdir:0"][data-id="dirPan"]');
+      check(/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(await state(() => DRAFT.directors[0].pan)), 'uploading a director’s PAN card fills in that director’s PAN');
+      await page.evaluate(() => { clearObDraft(); DRAFT = null; });
     });
 
     await scenario('Platform', 'Reset demo data restores the starting data for everyone', 'Any', async () => {

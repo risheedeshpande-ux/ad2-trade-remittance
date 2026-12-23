@@ -6,7 +6,7 @@
 
 /* Bump this whenever the shape of SEED changes. A stored state with another
    version is discarded and reseeded. */
-const SEED_VERSION = 'ad2-trade-v16';
+const SEED_VERSION = 'ad2-trade-v18';
 
 /* --- currency master -------------------------------------------------------
    marginMultiplier derives the non-USD margin from the USD margin, per the
@@ -164,11 +164,6 @@ const PRODUCTS = [
   { id:'OTT', direction:'outward', label:'Miscellaneous Remittance',
     hint:'Services, fees and other current-account payments.',
     bills:'optional', purposes:['S0001','S0003','S0005','S0007','S0009','S0011','S0012','S0014','S0020','S0092','S0093','S0101','S0102','S0103','S0109','S0201','S0202','S0203','S0204','S0205','S0206','S0207','S0208','S0209','S0210','S0211','S0212','S0214','S0215','S0216','S0217','S0218','S0219','S0220','S0221','S0222','S0223','S0224','S0301','S0303','S0304','S0305','S0306','S0501','S0502','S0601','S0602','S0603','S0605','S0607','S0608','S0609','S0610','S0611','S0612','S0701','S0702','S0703','S0801','S0802','S0803','S0804','S0805','S0806','S0807','S0808','S0809','S0901','S0902','S1002','S1003','S1004','S1005','S1006','S1007','S1008','S1009','S1010','S1011','S1013','S1014','S1015','S1016','S1017','S1018','S1020','S1021','S1022','S1023','S1101','S1103','S1104','S1105','S1106','S1107','S1108','S1109','S1201','S1202','S1306','S1401','S1402','S1501','S1502','S1503','S1504','S1505','S1601','S1602','S1701'] },
-  /* Added on review (22 Sep): LC settlement as a remittance type. Not in the
-     workbook, so the Administrator can switch its codes off. */
-  { id:'LC', direction:'outward', label:'Letter of Credit Settlement',
-    hint:'Payment under an import letter of credit, against the documents presented under the LC. Settles a lodged import bill.',
-    bills:'required', purposes:['S0101','S0102','S0104','S0109','S1505'], added:true },
   { id:'TRADE', direction:'inward', label:'Trade',
     hint:'Export proceeds: knock off lodged export bills, or credit now as an advance and knock off later.',
     bills:'optional', purposes:[] },
@@ -268,26 +263,57 @@ const DOC_POLICY = [
   { product:'OTT',   id:'form145',   name:'Form 145 (formerly Form 15CA)', rule:'required' },
   { product:'OTT',   id:'form146',   name:'Form 146 (formerly Form 15CB — CA certificate)', rule:'threshold', threshold:500000 },
 
-  { product:'LC',    id:'lccopy',    name:'Letter of Credit copy',       rule:'required' },
-  { product:'LC',    id:'invoice',   name:'Commercial Invoice',          rule:'required' },
-  { product:'LC',    id:'transport', name:'Transport Document',          rule:'required' },
-  { product:'LC',    id:'boe',       name:'Bill of Entry',               rule:'optional' },
 
   { product:'TRADE', id:'dil',       name:'Disposal Instruction Letter', rule:'required' },
   { product:'TRADE', id:'expinv',    name:'Commercial Export Invoice',   rule:'knockoff' },
   { product:'TRADE', id:'sb',        name:'Shipping Bill',               rule:'knockoff' },
 ];
 
-/* --- onboarding document checklist ----------------------------------------- */
+/* --- onboarding document checklist -----------------------------------------
+   The constitution picked on the first page decides the list, so the list is
+   data, not branches in the form (carried over from the travel portal, 18-19
+   Dec: asking every business for the same seven documents was the defect).
+     scope          'entity' (the business) or 'director' (per director / partner)
+     byConstitution 'required' | 'optional' | 'not-needed' per constitution
+                    (absent = the row's own `required`); the Administrator edits it
+     prefill        read on upload to fill later pages, so it is asked for first   */
+const ONLY = (list, rule = 'required') => CONSTITUTIONS.reduce((m, c) => ({ ...m, [c]: list.includes(c) ? rule : 'not-needed' }), {});
+const COMPANY = ['Private Limited', 'Public Limited'];
 const ONBOARD_DOCS = [
-  { id:'coi',   name:'Certificate of incorporation / registration', required:true },
-  { id:'pan',   name:'PAN card',                                    required:true },
-  { id:'gst',   name:'GST registration certificate',                required:true },
-  { id:'iec',   name:'IEC certificate',                             required:true },
-  { id:'addr',  name:'Registered address proof',                    required:true },
-  { id:'board', name:'Board resolution / authority letter',         required:false },
-  { id:'fin',   name:'Latest audited financials',                   required:false },
+  { id:'coi',     name:'Certificate of incorporation',                 required:true,  prefill:true, byConstitution:ONLY(COMPANY),
+    note:'We read the legal name, CIN and date of incorporation off it.' },
+  { id:'deed',    name:'Partnership deed and registration certificate', required:true,  prefill:true, byConstitution:ONLY(['Partnership']),
+    note:'For an LLP, the LLP agreement and its certificate of incorporation.' },
+  { id:'hufDeed', name:'HUF declaration deed',                         required:true,  prefill:true, byConstitution:ONLY(['HUF']),
+    note:'Signed by the karta and every adult coparcener.' },
+  { id:'moa',     name:'Memorandum and Articles of Association',       required:false, byConstitution:ONLY(COMPANY, 'optional') },
+  { id:'pan',     name:'PAN card of the business',                     required:true,  prefill:true, byConstitution:{ Proprietorship:'not-needed', Individual:'not-needed' } },
+  { id:'propPan', name:'PAN card of the proprietor or individual',                 required:true,  prefill:true, byConstitution:ONLY(['Proprietorship', 'Individual']),
+    note:'A proprietorship or individual trades on the owner’s own PAN.' },
+  { id:'gst',     name:'GST registration certificate',                 required:true,  prefill:true, byConstitution:{ Individual:'optional' } },
+  { id:'iec',     name:'IEC certificate',                              required:true,  prefill:true },
+  { id:'addr',    name:'Registered address proof',                     required:true,  prefill:true,
+    note:'A utility bill not older than two months, in the business’s name.' },
+  { id:'udyam',   name:'Shop Act or Udyam registration',               required:false, byConstitution:ONLY(['Proprietorship', 'Partnership'], 'optional') },
+  { id:'board',   name:'Board resolution / authority letter',          required:false, prefill:true,
+    byConstitution:{ ...ONLY(COMPANY), Partnership:'optional', HUF:'optional' },
+    note:'We read the directors named on it, so the director page comes pre-filled.' },
+  { id:'ubo',     name:'Beneficial owner declaration',                 required:false, prefill:true,
+    byConstitution:{ ...ONLY(COMPANY), Partnership:'optional' },
+    note:'Names the people who ultimately own the business; they are added to the director page.' },
+  { id:'fin',     name:'Latest audited financials',                    required:false, byConstitution:{ Individual:'not-needed' } },
+  /* per director / partner: KYC for at least settings.minDirectors of them */
+  { id:'dirPan',  name:'PAN card', scope:'director', required:true, prefill:true },
+  { id:'dirId',   name:'Photo ID', scope:'director', required:true, note:'Aadhaar, passport or driving licence.' },
 ];
+
+/* Countries an applicant can name on the due-diligence page. A list to pick
+   from, with no risk labels: the high-risk rule (compliance rules) is applied
+   at submission and flags the application for the bank, not the applicant. */
+const COUNTRIES = ['Afghanistan','Australia','Bangladesh','Belgium','Brazil','Canada','China','Cuba','Egypt','France','Germany',
+  'Hong Kong','Indonesia','Iran','Israel','Italy','Japan','Kenya','Malaysia','Mexico','Myanmar','Nepal','Netherlands','Nigeria',
+  'North Korea','Oman','Poland','Qatar','Russia','Saudi Arabia','Singapore','South Africa','South Korea','Spain','Sri Lanka',
+  'Sweden','Switzerland','Syria','Taiwan','Tanzania','Thailand','Turkey','United Arab Emirates','United Kingdom','United States','Vietnam'];
 
 const CHARGE_CATEGORIES = [
   { id:'txn',    name:'Transaction handling fee' },
@@ -976,7 +1002,7 @@ const CORRESPONDENTS = {
 
 const SEED = {
   version:SEED_VERSION,
-  currencies:CURRENCIES, constitutions:CONSTITUTIONS, purposeCodes:PURPOSE_CODES,
+  currencies:CURRENCIES, constitutions:CONSTITUTIONS, countries:COUNTRIES, purposeCodes:PURPOSE_CODES,
   products:PRODUCTS, docPolicy:DOC_POLICY, goodsCodes:GOODS_CODES,
   inwardPurposes:INWARD_PURPOSES, disposalOptions:DISPOSAL_OPTIONS, complianceRules:COMPLIANCE_RULES, testSmes:TEST_SMES,
   capabilities:CAPABILITIES, roles:ROLES, chargeCategories:CHARGE_CATEGORIES, onboardDocs:ONBOARD_DOCS,
@@ -1000,7 +1026,8 @@ const SEED = {
     { id:'RP-2', name:'Bank-priced', mode:'bank', isDefault:false, options:{ lockValidityHours:48 } },
     { id:'RP-3', name:'Negotiated', mode:'negotiated', isDefault:false, options:{ lockValidityHours:48, allowDeals:true, allowRfq:true, quoteValidMin:15 } } ],
   settings:{ ibrSpreadPct:0.04, deskMarginPaise:10, rfqAutoQuoteSec:0, autoChecker:false, allowUnlinked:false, testLab:true, marginBand:5, cutoff:'16:00', marketSim:true, maxOpenBookings:5, rateBand:2, agedDays:3,
-             steppedThresholdUsd:45000, kycRequired:{ iec:true, volumes:true, countries:true, signatories:true }, reminderAfterMin:30, escalateAfterMin:120, approvalSlaMin:120, orgName:'AD2 Trade Services' },
+             steppedThresholdUsd:45000, kycRequired:{ iec:true, volumes:true, countries:true, signatories:true, directors:true, sourceOfFunds:true },
+             minDirectors:2, newBusinessMonths:12, staffLogins:true, reminderAfterMin:30, escalateAfterMin:120, approvalSlaMin:120, orgName:'AD2 Trade Services' },
   seq:{ utr:118, firc:119300, inw:779100, audit:100, note:1, notif:1, email:1, ufi:4100, lab:0, pos:100, cov:0, cal:0, fxd:77520, rrv:0, evt:0 },
 };
 

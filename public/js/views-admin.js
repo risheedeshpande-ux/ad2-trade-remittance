@@ -204,12 +204,14 @@ function adminOnboarding() {
   const sel = (d, c) => `<select data-act="ob-rule" data-id="${esc(d.id)}" data-c="${esc(c || '*')}" ${edit ? '' : 'disabled'} aria-label="${esc(d.name)} ${esc(c || 'default')}">
     ${(c ? ['required', 'optional', 'not-needed'] : ['required', 'optional']).map(r => `<option value="${r}" ${(c ? ruleOf(d, c) : d.required ? 'required' : 'optional') === r ? 'selected' : ''}>${r === 'not-needed' ? 'Not needed' : r[0].toUpperCase() + r.slice(1)}</option>`).join('')}</select>`;
   const hr = (DB.complianceRules || []).find(r => Array.isArray(r.param) && /country|jurisdiction/i.test(r.label + ' ' + r.id));
-  const FIELDS = { iec: 'IEC', volumes: 'Expected import / export volumes', countries: 'Countries traded', signatories: 'Authorised signatories' };
+  const FIELDS = { iec: 'IEC', volumes: 'Expected import / export volumes', countries: 'Countries traded', signatories: 'Authorised signatories',
+    directors: 'Director KYC (PAN and documents)', sourceOfFunds: 'Source of funds' };
+  const st = DB.settings || {};
   return `<div class="card" style="margin-bottom:20px"><div class="card-head"><h2>Documents by constitution</h2>
       ${edit && can('admin.settings') ? '<div class="acts"><button class="btn btn-plain btn-sm" type="button" data-act="ob-restore">Restore defaults</button></div>' : ''}</div>
     <div class="card-body tight"><div class="tablewrap"><table class="dt">
       <thead><tr><th>Document</th><th>Default</th>${cons.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
-      <tbody>${(DB.onboardDocs || []).map(d => `<tr><td>${esc(d.name)}</td><td>${sel(d, null)}</td>${cons.map(c => `<td>${sel(d, c)}</td>`).join('')}</tr>`).join('')}</tbody>
+      <tbody>${(DB.onboardDocs || []).map(d => `<tr><td>${esc(d.name)}${d.scope === 'director' ? '<br><span style="color:var(--muted);font-size:var(--fs-xs)">For each director or partner given KYC</span>' : ''}</td><td>${sel(d, null)}</td>${cons.map(c => `<td>${sel(d, c)}</td>`).join('')}</tr>`).join('')}</tbody>
     </table></div>
     ${edit ? `<div class="row" style="gap:8px;padding:12px 16px;align-items:end"><div class="f"><label for="ob-new">Add a document</label><input id="ob-new" maxlength="80" placeholder="e.g. Partnership deed"></div>
       <label class="chk"><input type="checkbox" id="ob-new-req"><span>Required</span></label>
@@ -217,7 +219,17 @@ function adminOnboarding() {
     <div class="grid g2" style="gap:20px;align-items:start">
       <div class="card"><div class="card-head"><h2>Mandatory KYC fields</h2></div><div class="card-body"><div class="checks">
         ${Object.entries(FIELDS).map(([f, l]) => `<label class="chk"><input type="checkbox" data-act="ob-field" data-f="${f}" ${k[f] !== false ? 'checked' : ''} ${edit ? '' : 'disabled'}><span>${esc(l)}<small>${k[f] !== false ? 'Mandatory on every new application' : 'Optional'}</small></span></label>`).join('')}
-      </div></div></div>
+      </div>
+      <div class="grid fields" style="grid-template-columns:1fr 1fr auto;gap:10px;align-items:end;margin-top:16px">
+        <div class="f"><label for="set-mindir">Directors needing KYC</label><input id="set-mindir" type="number" min="1" max="5" value="${esc(st.minDirectors || 2)}" ${can('admin.settings') ? '' : 'disabled'}>
+          <div class="hint">Companies and partnerships. A proprietor, karta or individual is always one.</div></div>
+        <div class="f"><label for="set-newbiz">New-business window (months)</label><input id="set-newbiz" type="number" min="1" max="60" value="${esc(st.newBusinessMonths || 12)}" ${can('admin.settings') ? '' : 'disabled'}>
+          <div class="hint">Younger businesses are flagged for a closer review.</div></div>
+        ${can('admin.settings') ? '<button class="btn btn-plain btn-sm" type="button" data-act="set-edd-save">Save</button>' : ''}
+      </div>
+      <label class="chk" style="margin-top:16px"><input type="checkbox" data-act="set-staff" ${st.staffLogins !== false ? 'checked' : ''} ${can('admin.settings') ? '' : 'disabled'}>
+        <span>Staff logins at registration<small>${st.staffLogins !== false ? 'On — applicants may add colleagues, created as SME users on approval' : 'Off — the Sign-in page asks only for the main login'}</small></span></label>
+      </div></div>
       <div class="card"><div class="card-head"><h2>High-risk countries</h2><div class="acts"><button class="btn btn-link" type="button" data-act="go" data-href="#/ad2/admin/compliance">Edit</button></div></div>
         <div class="card-body"><p class="tick" style="margin:0 0 8px">Applications and payments are scored against the same list (compliance rules).</p>
         ${hr ? esc(hr.param.join(', ')) : '<span style="color:var(--muted)">No country rule is set.</span>'}</div></div>

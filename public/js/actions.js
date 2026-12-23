@@ -160,14 +160,51 @@ const askedDocs = () => ({ requestDocs: [...document.querySelectorAll('[data-ask
 
 let PICK = null;                     /* where a chosen file goes: { scope, id } */
 function draftDocs(scope) {
+  if (String(scope).startsWith('obdir:')) { const g = DRAFT && DRAFT.directors[+scope.slice(6)]; return g && (g.docs = g.docs || {}); }
+  if (scope === 'obedd') return DRAFT && (DRAFT.edd = DRAFT.edd || {});
   return { ob: DRAFT && DRAFT.docs, or: OR_DRAFT && OR_DRAFT.docs, di: DI_DRAFT && DI_DRAFT.docs, resp: RESP && RESP.docs }[scope];
 }
 function attach(scope, id, meta) {
   const docs = draftDocs(scope);
   if (!docs) return;
   docs[id] = meta;
+  const took = scope === 'ob' || String(scope).startsWith('obdir:') ? obApplyExtraction(scope, id, meta) : [];
   render();
-  toast(`${meta.filename} attached.`, 'ok');
+  toast(`${meta.filename} attached.` + (took.length ? ' Filled in: ' + took.join(', ') + '.' : ''), 'ok');
+}
+/* A document the reader understands fills the later pages, as on the travel
+   portal: only fields still empty, so nothing typed is overwritten, and people
+   are merged by name. What was read is kept, so the reviewer sees any field the
+   applicant changed afterwards. Reading is simulated (Engine.extractOnboard). */
+function obApplyExtraction(scope, id, meta) {
+  const d = DRAFT, filled = [];
+  const f = Engine.extractOnboard(id, meta, { constitution: d.constitution, pan: d.pan, legalName: d.legalName }).fields || {};
+  if (!Object.keys(f).length) return filled;
+  if (scope !== 'ob') {                            /* a person's PAN card fills that person's PAN */
+    const g = d.directors[+scope.slice(6)];
+    if (g && f.pan && !String(g.pan || '').trim()) { g.pan = f.pan; filled.push('PAN ' + f.pan); }
+    return filled;
+  }
+  (d.extractions = d.extractions || {})[id] = { fields: f, at: nowISO() };
+  /* a proprietor's or individual's own PAN card is also their KYC PAN card,
+     so it is not asked for twice */
+  if (id === 'propPan' && f.pan) {
+    let g = d.directors[0];
+    if (!g) d.directors.push(g = { name:'', designation: obCap(obWord(d)), pan:'', din:'', docs:{} });
+    if (!String(g.pan || '').trim()) g.pan = f.pan;
+    if (g.pan === f.pan) g.docs = { ...(g.docs || {}), dirPan: g.docs?.dirPan || meta };
+  }
+  Object.entries(f).forEach(([k, v]) => {
+    if (k === 'directors') {
+      v.forEach(p => {
+        if (d.directors.some(g => String(g.name || '').trim().toLowerCase() === p.name.toLowerCase())) return;
+        d.directors.push({ name: p.name, designation: p.designation, pan:'', din:'', docs:{}, fromDocument:true });
+        filled.push(p.name);
+      });
+    } else if (!String(d[k] || '').trim()) { d[k] = v; filled.push(OB_LABELS[k] || k); }
+  });
+  if (!d.domainId && d.legalName) d.domainId = slugDomain(d.legalName);
+  return filled;
 }
 const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 
@@ -434,8 +471,14 @@ document.addEventListener('click', async e => {
   if (!e.target.closest('.pp')) $$('.pp-list').forEach(l => { l.hidden = true; });
   const th = e.target.closest('th[data-sort]');
   if (th) { sortTable(th); return; }
+  /* A plain link is a link: let the browser follow it. And a form's data-act
+     names its submit action, so a click that only reaches the form (a link or
+     a label inside it) is not that action — the bug the travel portal fixed on
+     19 Dec, where the onboarding link was swallowed by the sign-in form. */
+  const link = e.target.closest('a[href]');
+  if (link && !link.dataset.act) return;
   const t = e.target.closest('[data-act]');
-  if (!t) return;
+  if (!t || t.tagName === 'FORM') return;
   const act = t.dataset.act;
   if (act === 'pp-pick') { pickPurpose(t.dataset.pp, t.dataset.code); return; }
   if (t.tagName === 'SELECT' || (t.tagName === 'INPUT' && !['button','submit'].includes(t.type))) return;
@@ -481,7 +524,11 @@ document.addEventListener('click', async e => {
   /* documents */
   if (act === 'doc-pick')   { PICK = { scope:t.dataset.scope, id:t.dataset.id }; $('#file-pick').click(); return; }
   if (act === 'doc-sample') { attach(t.dataset.scope, t.dataset.id, { filename:`${t.dataset.id}-sample.pdf`, size:(120 + t.dataset.id.length * 23) + ' KB', type:'application/pdf', at:nowISO() }); return; }
-  if (act === 'doc-del')    { const docs = draftDocs(t.dataset.scope); if (docs) { delete docs[t.dataset.id]; render(); } return; }
+  if (act === 'doc-del')    {
+    const docs = draftDocs(t.dataset.scope);
+    if (docs) { delete docs[t.dataset.id]; if (t.dataset.scope === 'ob' && DRAFT.extractions) delete DRAFT.extractions[t.dataset.id]; render(); }
+    return;
+  }
 
   /* sign-in */
   if (act === 'fill-login') {
@@ -494,16 +541,20 @@ document.addEventListener('click', async e => {
   }
 
   /* registration */
-  if (act === 'ob-step')  { DRAFT.step = +t.dataset.i; render(); return; }
-  if (act === 'ob-back')  { DRAFT.step = Math.max(0, DRAFT.step - 1); render(); return; }
-  if (act === 'ob-next')  {
-    if (DRAFT.step === 0 && !DRAFT.domainId) DRAFT.domainId = slugDomain(DRAFT.legalName);
-    DRAFT.step = Math.min(7, DRAFT.step + 1); render(); return;
+  if (act === 'ob-step' || act === 'ob-next') {
+    const to = act === 'ob-next' ? DRAFT.step + 1 : +t.dataset.i;
+    /* the document list, and so every later page, depends on the constitution */
+    if (to > 0 && !DRAFT.constitution) { DRAFT.step = 0; render(); toast('Choose how your business is constituted first.', 'err'); return; }
+    DRAFT.step = Math.min(OB_LAST, Math.max(0, to)); render({ keepScroll:false }); return;
   }
+  if (act === 'ob-back')  { DRAFT.step = Math.max(0, DRAFT.step - 1); render(); return; }
   if (act === 'ob-sample') {
     const keep = { step:DRAFT.step, offline:DRAFT.offline };
     Object.assign(DRAFT, sampleBusiness(), keep, { loginId:'ADMIN' });
-    if (!DRAFT.offline && API.mode === 'server') { DRAFT.password = 'Welcome2026'; DRAFT.password2 = 'Welcome2026'; }
+    if (!DRAFT.offline && API.mode === 'server') {
+      DRAFT.password = 'Welcome2026'; DRAFT.password2 = 'Welcome2026';
+      DRAFT.subLogins.forEach(u => { u.password = 'Welcome2026'; });
+    }
     render();
     toast(API.mode === 'server' && !DRAFT.offline ? 'Sample filled. Sign-in: ' + DRAFT.domainId + ' / ADMIN, password Welcome2026.' : 'Sample business filled.', 'ok');
     return;
@@ -529,8 +580,46 @@ document.addEventListener('click', async e => {
     return;
   }
   if (act === 'ob-bank-del') { DRAFT.banks.splice(+t.dataset.i, 1); render(); return; }
+  if (act === 'ob-dir-add') { DRAFT.directors.push({ name:'', designation:'', pan:'', din:'', docs:{} }); render(); return; }
+  if (act === 'ob-dir-del') { DRAFT.directors.splice(+t.dataset.i, 1); render(); return; }
+  if (act === 'ob-dir-verify') {
+    const g = DRAFT.directors[+t.dataset.i], r = Engine.directorCheck(g);
+    if (!r.ok) { toast(r.detail, 'err'); return; }
+    t.disabled = true; t.textContent = 'Checking…';
+    setTimeout(() => { g.verified = r.key; saveObDraft(); render(); toast(`${g.name}: ${r.detail} (simulated).`, 'ok'); }, 700);
+    return;
+  }
+  if (act === 'ob-sig-copy') {
+    const have = new Set(DRAFT.signatories.map(g => String(g.name || '').trim().toLowerCase()));
+    const add = DRAFT.directors.filter(g => g.name && !have.has(g.name.trim().toLowerCase()));
+    add.forEach(g => DRAFT.signatories.push({ name:g.name, designation:g.designation || '', email:'', mobile:'', authority:'Singly', limit:'' }));
+    render(); toast(add.length ? `Added ${add.length}. Fill in each one’s email and mobile.` : 'They are already listed.', add.length ? 'ok' : '');
+    return;
+  }
+  if (act === 'ob-sub-add') { DRAFT.subLogins.push({ loginId:'', name:'', password:'' }); render(); return; }
+  if (act === 'ob-sub-del') { DRAFT.subLogins.splice(+t.dataset.i, 1); render(); return; }
   if (act === 'ob-sig-add') { DRAFT.signatories.push({ name:'', designation:'', email:'', mobile:'', authority:'Singly', limit:'' }); render(); return; }
   if (act === 'ob-sig-del') { DRAFT.signatories.splice(+t.dataset.i, 1); render(); return; }
+  if (act === 'ob-check' || act === 'ob-check-all') {
+    /* registry checks are simulated in the demo; the short wait stands in for the API call */
+    const kinds = act === 'ob-check' ? [t.dataset.kind] : ['pan', 'cin', 'iec'];
+    t.disabled = true; t.textContent = 'Checking…';
+    setTimeout(() => {
+      DRAFT.checks = DRAFT.checks || {};
+      const res = kinds.map(k => (DRAFT.checks[k] = { ...Engine.registryCheck(k, k === 'cin' ? DRAFT.regNumber : DRAFT[k], DRAFT.legalName), at: nowISO() }));
+      saveObDraft(); render();
+      const bad = res.filter(r => !r.ok);
+      toast(bad.length ? bad.map(r => r.label + ': ' + r.detail).join(' ') : res.map(r => r.label).join(', ') + ' verified (simulated).', bad.length ? 'err' : 'ok');
+    }, 700);
+    return;
+  }
+  if (act === 'ob-sig-verify') {
+    const g = DRAFT.signatories[+t.dataset.i], r = Engine.signatoryCheck(g);
+    if (!r.ok) { toast(r.detail, 'err'); return; }
+    t.disabled = true; t.textContent = 'Sending OTP…';
+    setTimeout(() => { g.verified = r.key; saveObDraft(); render(); toast(`${g.name}: ${r.detail} (simulated).`, 'ok'); }, 700);
+    return;
+  }
   if (act === 'ob-penny') {
     const b = DRAFT.banks[+t.dataset.i];
     t.disabled = true; t.textContent = 'Verifying…';
@@ -545,9 +634,11 @@ document.addEventListener('click', async e => {
       return;
     }
     if (!$('#declare')?.checked) { toast('Tick the declaration before submitting.', 'err'); return; }
-    const { step, offline, password, password2, loginId, ...application } = DRAFT;
+    const { step, offline, password, password2, loginId, subLogins, edd, restored, savedAt, ...application } = DRAFT;
     application.domainId = application.domainId.toUpperCase();
-    const res = await run('onboarding.submit', { application, loginId, password: offline ? undefined : password }, { quiet:true, keepScroll:false });
+    application.premisesPhotos = { inside: (edd || {}).inside, outside: (edd || {}).outside };
+    const staff = (staffLoginsOn() ? subLogins : []).filter(u => u.loginId).map(u => ({ loginId: u.loginId, name: u.name, password: offline ? undefined : u.password }));
+    const res = await run('onboarding.submit', { application, loginId, password: offline ? undefined : password, subLogins: staff }, { quiet:true, keepScroll:false });
     if (!res) return;
     setGuideTarget(res.smeId, res.domainId, res.loginId);
     DRAFT = null; clearObDraft();
@@ -649,7 +740,7 @@ document.addEventListener('click', async e => {
     OR_DRAFT.remittanceType = p.id;
     if (OR_DRAFT.purposeCode && !purposesFor(p.id).some(x => x.code === OR_DRAFT.purposeCode)) OR_DRAFT.purposeCode = '';
     if (p.purposes.length === 1) OR_DRAFT.purposeCode = p.purposes[0];
-    if ((p.id === 'DIR' || p.id === 'LC') && !OR_DRAFT.purposeCode) OR_DRAFT.purposeCode = 'S0102';
+    if (p.id === 'DIR' && !OR_DRAFT.purposeCode) OR_DRAFT.purposeCode = 'S0102';
     if (p.id === 'AIR' && !OR_DRAFT.purposeCode) OR_DRAFT.purposeCode = 'S0101';
     OR_DRAFT.docs = {}; OR_DRAFT.purposeQuery = null;
     if (p.bills === 'none') { OR_DRAFT.allocations = []; }
@@ -687,7 +778,7 @@ document.addEventListener('click', async e => {
     const d = OR_DRAFT, me = sme(d.smeId), q = outwardQuote(d, me), acc = acct(d.debitAccountId);
     reviewModal({ title:'Review your outward request', rows:[
       ['Pay', `<b>${money(q.amt, d.currency)}</b> to ${esc(d.beneficiary)}<br><small>${esc(d.beneficiaryBank)} · ${esc(d.swift)} · ${esc(d.beneficiaryAccount)}</small>`],
-      ['Product / purpose', esc(productLabel(d.remittanceType)) + (d.lcNumber ? ' · LC ' + esc(d.lcNumber) : '') + '<br><small>' + esc(purposeLabel(d.purposeCode)) + '</small>'],
+      ['Product / purpose', esc(productLabel(d.remittanceType)) + '<br><small>' + esc(purposeLabel(d.purposeCode)) + '</small>'],
       ['Bills settled', d.allocations.length ? d.allocations.map(a => `${esc(a.billId)} — ${money(a.amount, d.currency)}`).join('<br>') : 'None'],
       ...(bankPriced(me) ? [
         ['Rate', 'Applied by AD2 when it verifies the request'],
@@ -730,7 +821,7 @@ document.addEventListener('click', async e => {
       <div class="kv">
         <div><div class="k">Pay</div><div class="v big">${money(o.amount, o.currency)}</div></div>
         <div><div class="k">To</div><div class="v">${esc(o.beneficiary)}<br><small>${esc(o.beneficiaryBank)} · ${esc(o.swift)}</small></div></div>
-        <div><div class="k">Product / purpose</div><div class="v">${esc(o.remittanceType)} · ${esc(o.purposeCode)}${o.lcNumber ? '<br><small>LC ' + esc(o.lcNumber) + '</small>' : ''}</div></div>
+        <div><div class="k">Product / purpose</div><div class="v">${esc(o.remittanceType)} · ${esc(o.purposeCode)}</div></div>
         <div><div class="k">INR debit</div><div class="v">${inr(o.debitInr)}</div></div>
         <div class="span2"><div class="k">Verified by</div><div class="v">${esc(o.wf?.verified?.by || '')} · ${dmyt(o.wf?.verified?.at)}${o.wf?.verified?.note ? '<br><i>' + esc(o.wf.verified.note) + '</i>' : ''}</div></div>
       </div>
@@ -963,7 +1054,7 @@ document.addEventListener('click', async e => {
   if (act === 'bill-lodge-pick') {
     const pm = perm(sme(ctxSmeId()));
     const go = type => `<button class="btn btn-primary" type="button" data-act="bill-another" data-type="${type}">Lodge ${type.toLowerCase()} bill</button>`;
-    modal({ title:'Lodge a bill', body:`<p style="font-size:var(--fs-md);margin:0 0 14px">Which kind? Import bills are what DIR and LC payments settle; export bills are what inward receipts are disposed against.
+    modal({ title:'Lodge a bill', body:`<p style="font-size:var(--fs-md);margin:0 0 14px">Which kind? Import bills are what DIR payments settle; export bills are what inward receipts are disposed against.
       Type the details, upload the invoice for document AI to read, or use a CSV file.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap">${pm.importSide ? go('Import') : ''}${pm.exportSide ? go('Export') : ''}</div>` });
     return;
@@ -1136,7 +1227,7 @@ BAD/${n},2026-09-18,Missing Currency Ltd,France,,15000.00,2026-12-20,PO-X,`;
   if (act === 'rv-return')  { commandModal({ title:'Return to maker', okLabel:'Return', cmd:'onboarding.return', body: reason('What should the maker change?'),
       read: () => ({ smeId:t.dataset.id, note: needText('#why', 'A reason is required.') }), after: () => { REVIEW = null; } }); return; }
   if (act === 'rv-clarify') { commandModal({ title:'Request clarification', okLabel:'Send', cmd:'onboarding.clarify',
-      body: reason('What is needed from the applicant?') + askDocs(DB.onboardDocs || []),
+      body: reason('What is needed from the applicant?') + askDocs(Engine.onboardChecklist(DB, (sme(t.dataset.id) || {}).constitution)),
       read: () => ({ smeId:t.dataset.id, question: needText('#why', 'Enter what is needed.'), ...askedDocs() }) }); return; }
   if (act === 'rv-reject')  { commandModal({ title:'Reject application', okLabel:'Reject', okClass:'btn-danger', cmd:'onboarding.reject', body: reason('Reason for rejection'),
       read: () => ({ smeId:t.dataset.id, reason: needText('#why', 'A reason is required.') }) }); return; }
@@ -1209,6 +1300,7 @@ BAD/${n},2026-09-18,Missing Currency Ltd,France,,15000.00,2026-12-20,PO-X,`;
     run('compliance.setRule', { id, weight: val('#rw-' + id), ...(p ? { param: p.value } : {}) });
     return;
   }
+  if (act === 'set-edd-save') { run('settings.update', { minDirectors: val('#set-mindir'), newBusinessMonths: val('#set-newbiz') }); return; }
   if (act === 'set-band-save') { run('settings.update', { marginBand: val('#set-band') }); return; }
   if (act === 'set-treasury-save') { run('settings.update', { cutoff: val('#set-cutoff'), maxOpenBookings: val('#set-maxbk'), agedDays: val('#set-aged'),
     steppedThresholdUsd: val('#set-stepped') || undefined, rfqAutoQuoteSec: val('#set-rfqauto') }); return; }
@@ -1379,10 +1471,13 @@ document.addEventListener('change', e => {
   if (obListField(t)) return;
   if (t.dataset.k) {
     const k = t.dataset.k;
-    if (k === 'requestedCurrencies') {
-      const set = new Set(DRAFT.requestedCurrencies);
+    if (k === 'constitution') { DRAFT.constitution = t.value; saveObDraft(); render(); return; }
+    /* ticked lists: no re-render, so the country box keeps its scroll while several are picked */
+    if (k === 'requestedCurrencies' || k === 'countries') {
+      const set = new Set(DRAFT[k]);
       t.checked ? set.add(t.value) : set.delete(t.value);
-      DRAFT.requestedCurrencies = [...set];
+      DRAFT[k] = k === 'countries' ? (DB.countries || []).filter(c => set.has(c)) : [...set];
+      if (k === 'countries' && $('#ob-country-n')) $('#ob-country-n').textContent = obCountryNote(DRAFT);
     } else {
       DRAFT[k] = ['domainId','loginId','pan','gstin','iec'].includes(k) ? t.value.trim().toUpperCase() : t.value;
       if (k === 'legalName' && !DRAFT.domainId) DRAFT.domainId = slugDomain(t.value);
@@ -1494,6 +1589,7 @@ document.addEventListener('change', e => {
   }
   if (t.dataset.act === 'ob-rule') { run('onboarding.setDocRule', { id: t.dataset.id, constitution: t.dataset.c, rule: t.value }).then(r => { if (!r) render({ keepScroll: true }); }); return; }
   if (t.dataset.act === 'ob-field') { run('onboarding.setField', { field: t.dataset.f, required: t.checked }); return; }
+  if (t.dataset.act === 'set-staff') { run('settings.update', { staffLogins: t.checked }); return; }
   if (t.dataset.act === 'user-limit') { run('user.setLimit', { domainId: t.dataset.d, loginId: t.dataset.l, limitUsd: t.value === '' ? null : t.value }); return; }
   if (t.dataset.act === 'dir-preset') { run('sme.setPreset', { smeId: t.dataset.id, presetId: t.value }); return; }
   if (t.dataset.act === 'rv-remarks') { REVIEW.remarks = t.value; return; }
@@ -1588,10 +1684,11 @@ document.addEventListener('input', e => {
   if (t.dataset.act === 'rv-remarks' && REVIEW) { REVIEW.remarks = t.value; return; }
 });
 
-/* registration list fields: signatory rows and the comma-separated countries */
+/* registration list fields: signatory, director and staff-login rows */
 function obListField(t) {
   if (t.dataset.sig) DRAFT.signatories[+t.dataset.sig][t.dataset.f] = t.value;
-  else if (t.dataset.k === 'countries') DRAFT.countries = t.value.split(',').map(x => x.trim()).filter(Boolean);
+  else if (t.dataset.dir) DRAFT.directors[+t.dataset.dir][t.dataset.f] = t.dataset.f === 'pan' ? t.value.trim().toUpperCase() : t.value;
+  else if (t.dataset.sub) DRAFT.subLogins[+t.dataset.sub][t.dataset.f] = t.dataset.f === 'loginId' ? t.value.trim().toUpperCase() : t.value;
   else return false;
   saveObDraft();
   return true;

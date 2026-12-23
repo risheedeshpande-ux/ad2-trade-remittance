@@ -303,7 +303,7 @@ function viewDone(kind, id) {
     head = `${b.type} bill ${b.id} lodged`;
     rows = [['Invoice', esc(b.invoiceNumber) + ' · ' + dmy(b.invoiceDate)], ['Counterparty', esc(b.counterparty) + ', ' + esc(b.counterpartyCountry)],
       ['Amount', '<b>' + money(b.amount, b.currency) + '</b>'], ['Due', dmy(b.dueDate)], ['Review', badge(b.review)]];
-    flow = steps([['Lodged', 'You'], ['Accept', 'AD2 Checker / Operations'], [b.type === 'Import' ? 'Pay it' : 'Dispose against it', b.type === 'Import' ? 'DIR or LC payment' : 'Inward disposal']], b.review === 'Accepted' ? 2 : 1);
+    flow = steps([['Lodged', 'You'], ['Accept', 'AD2 Checker / Operations'], [b.type === 'Import' ? 'Pay it' : 'Dispose against it', b.type === 'Import' ? 'DIR payment' : 'Inward disposal']], b.review === 'Accepted' ? 2 : 1);
     acts = [`<button class="btn btn-primary" type="button" data-act="go" data-href="#/sme/bills/${b.type.toLowerCase()}">Bill register</button>`,
       `<button class="btn btn-plain" type="button" data-act="bill-another" data-type="${b.type}">Lodge another</button>`];
   } else return shell(crumb('Done'), empty('Nothing to show', ''));

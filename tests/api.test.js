@@ -55,7 +55,11 @@ test('register, approve, sign in with own password; scoping holds', async () => 
     description: 'Yarn', importVolume: 'USD 1m', countries: ['China'], requestedCurrencies: ['USD'], service: 'Import',
     signatories: [{ name: 'Nirav Shah', designation: 'Partner', email: 'n@tapi.example', mobile: '+91 90000 11111', authority: 'Singly' }],
     banks: [{ bank: 'SBI', accountNumber: '12345678901', ifsc: 'SBIN0001234', currency: 'INR', type: 'Current', verified: true }],
-    docs: { coi: doc('a'), pan: doc('b'), gst: doc('c'), iec: doc('d'), addr: doc('e') },
+    docs: { deed: doc('a'), pan: doc('b'), gst: doc('c'), iec: doc('d'), addr: doc('e') },
+    directors: [{ name: 'Meena Sundaram', designation: 'Partner', pan: 'ABCPS1234K', docs: { dirPan: doc('dp1'), dirId: doc('di1') } },
+      { name: 'Ravi Sundaram', designation: 'Partner', pan: 'ABCPS5678L', docs: { dirPan: doc('dp2'), dirId: doc('di2') } }],
+    sourceOfFunds: 'Business revenue and export proceeds',
+    premisesPhotos: { outside: doc('premises') },
   };
   const sub = await call('POST', 'command', { body: { cmd: 'onboarding.submit', payload: { application, loginId: 'OWNER', password: 'Str0ngpass' } } });
   assert.equal(sub.status, 200, JSON.stringify(sub.body));

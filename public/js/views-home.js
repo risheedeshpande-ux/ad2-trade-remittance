@@ -3,6 +3,17 @@
    integrations and administration
    ========================================================================== */
 
+/* Registry and signatory checks run during onboarding (simulated). Applications
+   from before these checks existed carry no `checks`, so they show nothing. */
+const sigChecked = s => !!s.checks;
+const regBadge = (s, kind) => {
+  if (!s.checks) return '';
+  const c = s.checks[kind];
+  /* short registry names so the badge fits the half-width review card */
+  const short = { pan: 'Income Tax', cin: 'MCA', iec: 'DGFT' }[kind];
+  return c ? `<br><span class="badge b-green" title="${esc(c.detail)}">Verified · ${short}</span>` : '<br><span class="badge b-amber">Not checked</span>';
+};
+
 /* ---------- SME dashboard -------------------------------------------------- */
 function viewSmeDashboard() {
   const me = sme(ctxSmeId());
@@ -112,7 +123,7 @@ function applicantHome(me) {
       ${where ? `<p style="margin:16px 0 0;font-size:var(--fs-md)"><b>Where it is now:</b> ${esc(where)}</p>` : ''}</div></div>
     ${me.status === 'Rejected' ? `<div class="note note-err"><span>This application was not approved. ${esc(me.rejectReason || '')}</span></div>` : ''}
     ${open ? `<div class="note note-warn" style="margin-bottom:14px"><span><b>AD2 needs more information:</b> ${esc(me.query.question)}<br><small>${esc(me.query.raisedBy)} · ${dmyt(me.query.raisedAt)}</small></span></div>
-      ${queryResponseCard(false, DB.onboardDocs || [], me.docs, 'ob-respond', me.id, me.query,
+      ${queryResponseCard(false, Engine.onboardChecklist(DB, me.constitution), me.docs, 'ob-respond', me.id, me.query,
         !me.iec ? `<div class="f" style="margin-top:12px;max-width:260px"><label for="ap-iec">IEC</label><input id="ap-iec" type="text" data-act="resp-iec" value="${esc((RESP && RESP.iec) || '')}" placeholder="10 characters"></div>` : '')}` : ''}
     ${me.query && me.query.response && !open ? `<div class="note note-info" style="margin-bottom:18px"><span><b>Your last answer:</b> ${esc(me.query.response)} <small>· ${dmyt(me.query.respondedAt)}</small></span></div>` : ''}
     <div class="card"><div class="card-head"><h2>History</h2></div><div class="card-body">${timeline(me.id)}</div></div>`;
@@ -186,7 +197,7 @@ function viewAd2Dashboard() {
   const nc = navCount;
   const tiles = {
     'AD2 Maker': [
-      kpi('Applications to price', nc('appsReview'), { go:'#/ad2/applications?s=review', tone:'accent' }),
+      kpi('Pending onboardings', nc('appsReview'), { go:'#/ad2/applications?s=review', tone:'accent' }),
       kpi('Payments to verify', nc('outVerify'), { go:'#/ad2/outward?s=Submitted', tone:'accent' }),
       kpi('Disposals to verify', nc('inwVerify'), { go:'#/ad2/inward?s=Submitted', tone:'accent' }),
       kpi('Queries with customers', DB.outward.concat(DB.disposals).filter(r => r.status === 'Clarification Required').length, { go:'#/ad2/queue', tone:'warn' })],
@@ -252,11 +263,11 @@ const APP_FILTERS = { '':['All', () => true], review:['To review and price', s =
 function viewApplications() {
   const f = APP_FILTERS[appFilter] || APP_FILTERS[''];
   const list = [...DB.smes].filter(f[1]).sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt));
-  return shell(crumb('SME Applications'), `
-    <div class="page-head"><div><h1>SME Applications</h1>
-      <p>Digital and offline applications. A maker reviews and prices; AD2 Compliance approves${DB.settings.autoChecker ? ' (AutoChecker is on — the maker’s review commits directly)' : ''}.</p></div>
+  return shell(crumb('Customer applications'), `
+    <div class="page-head"><div><h1>Customer applications</h1>
+      <p>Onboard a customer yourself, or review and price the applications customers send in. AD2 Compliance approves${DB.settings.autoChecker ? ' (AutoChecker is on — the maker’s review commits directly)' : ''}.</p></div>
       <div class="acts">${can('onboard.createOffline')
-        ? `<button class="btn btn-primary" type="button" data-act="offline-app">Create offline application</button>` : ''}</div></div>
+        ? `<button class="btn btn-primary" type="button" data-act="offline-app">Onboard a customer</button>` : ''}</div></div>
     <div class="card"><div class="toolbar"><div class="seg-mini">${Object.entries(APP_FILTERS).map(([k, [l, fn]]) => `
         <button type="button" data-act="app-filter" data-t="${k}" aria-pressed="${appFilter === k}">${esc(l)} <span>${DB.smes.filter(fn).length}</span></button>`).join('')}</div></div>
       <div class="card-body tight"><div class="tablewrap"><table class="dt">
@@ -277,9 +288,41 @@ function viewApplications() {
 const chargeVal = c => c.basis === 'Percentage' ? c.value + '%' : money(c.value) + ' ' + esc(c.currency || 'INR')
   + (c.byCurrency ? `<br><small>${Object.entries(c.byCurrency).map(([k, v]) => `${esc(k)} ${money(v)}`).join(' · ')}</small>` : '');
 
+/* what the applicant filled in from the travel-portal flow (Dec 2026):
+   directors with their KYC, due diligence, staff logins to create at approval */
+const APP_FIELD = { legalName:'Legal name', tradingName:'Trading name', regNumber:'Registration number', incorporationDate:'Incorporation date',
+  pan:'PAN', gstin:'GSTIN', iec:'IEC', address:'Address' };
+const appDocName = (s, id) => ((DB.onboardDocs || []).find(d => d.id === id) || {}).name || id;
+function appDirectors(s) {
+  if (!(s.directors || []).length) return '';
+  const dd = Engine.onboardChecklist(DB, s.constitution, 'director'), w = Engine.peopleWord(s.constitution);
+  return `<div class="card"><div class="card-head"><h2>${esc(w[0].toUpperCase() + w.slice(1))}s</h2></div><div class="card-body tight"><div class="tablewrap"><table class="dt">
+    <thead><tr><th>Name</th><th>PAN / DIN</th><th>KYC documents</th><th>eKYC</th></tr></thead>
+    <tbody>${s.directors.map(g => `<tr><td><b>${esc(g.name)}</b><br><span style="color:var(--muted);font-size:var(--fs-xs)">${esc(g.designation || '—')}${g.fromDocument ? ' · from the documents' : ''}</span></td>
+      <td>${g.kyc ? esc(g.pan) + (g.din ? '<br><span style="color:var(--muted);font-size:var(--fs-xs)">DIN ' + esc(g.din) + '</span>' : '') : '—'}</td>
+      <td>${g.kyc ? dd.map(x => (g.docs || {})[x.id]
+          ? `<button class="btn btn-link" type="button" data-act="view-doc" data-n="${esc(g.docs[x.id].filename)}">${esc(x.name)}</button>`
+          : `<span class="badge b-red">${esc(x.name)} missing</span>`).join('<br>') : '<span style="color:var(--muted)">Name only — not a KYC subject</span>'}</td>
+      <td>${!g.kyc ? '' : g.verified ? '<span class="badge b-green">Verified</span>' : '<span class="badge b-amber">Not verified</span>'}</td></tr>`).join('')}</tbody>
+  </table></div></div></div>`;
+}
+function appDiligence(s) {
+  if (s.sourceOfFunds == null && s.monthsInBusiness == null && !(s.subLogins || []).length) return '';
+  const m = s.monthsInBusiness;
+  return `<div class="card"><div class="card-head"><h2>Due diligence</h2></div><div class="card-body"><div class="kv">
+    <div><div class="k">Time in business</div><div class="v">${m == null ? '—' : `${Math.floor(m / 12)} years ${m % 12} months`}</div></div>
+    <div><div class="k">Source of funds</div><div class="v">${esc(s.sourceOfFunds || '—')}</div></div>
+    <div class="span2"><div class="k">Premises photos</div><div class="v">${[['inside', 'Inside'], ['outside', 'Outside']].filter(([k]) => (s.premisesPhotos || {})[k])
+      .map(([k, l]) => `<button class="btn btn-link" type="button" data-act="view-doc" data-n="${esc(s.premisesPhotos[k].filename)}">${l}</button>`).join(' · ') || 'Not provided'}</div></div>
+    ${(s.subLogins || []).length ? `<div class="span2"><div class="k">Staff logins</div><div class="v">${(s.subLogins || []).length
+      ? s.subLogins.map(u => esc(u.loginId) + ' (' + esc(u.name) + ')').join(', ') + (s.status === 'Approved' ? '' : '<br><span style="color:var(--muted);font-size:var(--fs-xs)">Created as SME users on approval</span>')
+      : 'None'}</div></div>` : ''}
+  </div></div></div>`;
+}
+
 function viewApplicationReview(id) {
   const s = sme(id);
-  if (!s) return shell(crumb('SME Applications','Not found'), empty('Application not found',''));
+  if (!s) return shell(crumb('Customer applications','Not found'), empty('Application not found',''));
   const makerTurn = ['Submitted','Under Review'].includes(s.status) && can('onboard.review');
   const checkerTurn = s.status === 'Pending Approval' && can('onboard.approve') && s.reviewedBy?.key !== myKey();
   const editable = makerTurn;
@@ -340,7 +383,7 @@ function viewApplicationReview(id) {
       ${['Submitted','Under Review'].includes(s.status) && segregated('onboard.review') ? 'Compliance does not prepare reviews — a maker prices it first.' : ''}</span></div>`;
   }
 
-  return shell(crumb('SME Applications', s.id), `
+  return shell(crumb('Customer applications', s.id), `
     <div class="page-head"><div><h1>${esc(s.legalName)} ${badge(s.status)}</h1>
       <p>${esc(s.id)} · ${esc(s.constitution)} · ${esc(s.source)} · submitted ${dmy(s.submittedAt)} · with ${esc(s.pendingWith || '—')}</p></div>
       <div class="acts"><button class="btn btn-plain" type="button" data-act="go" data-href="#/ad2/applications">Back</button></div></div>
@@ -349,6 +392,10 @@ function viewApplicationReview(id) {
       <b>Duplicate check:</b> ${s.dupFlags.map(esc).join('; ')}. Confirm this is a genuine new application before pricing it.</span></div>` : ''}
     ${(s.riskFlags || []).length && !['Approved','Rejected'].includes(s.status) ? `<div class="note note-warn" style="margin-bottom:18px"><span>
       <b>Country check:</b> ${s.riskFlags.map(esc).join('; ')}. Apply enhanced due diligence before pricing it.</span></div>` : ''}
+    ${(s.eddFlags || []).length && !['Approved','Rejected'].includes(s.status) ? `<div class="note note-warn" style="margin-bottom:18px"><span>
+      <b>Due diligence:</b> ${s.eddFlags.map(f => esc(String(f).replace(/[.\s]+$/, ''))).join('; ')}.</span></div>` : ''}
+    ${(s.fieldDiffs || []).length ? `<div class="note note-info" style="margin-bottom:18px"><span>
+      <b>Changed after the document was read:</b> ${s.fieldDiffs.map(x => `${esc(APP_FIELD[x.field] || x.field)} — the ${esc(appDocName(s, x.docId))} says “${esc(x.read)}”, the application says “${esc(x.submitted)}”`).join('; ')}.</span></div>` : ''}
     ${s.query ? `<div class="note ${s.status === 'Clarification Required' ? 'note-warn' : 'note-info'}" style="margin-bottom:18px"><span>
       <b>Clarification:</b> ${esc(s.query.question)} <small>· ${esc(s.query.raisedBy)} · ${dmyt(s.query.raisedAt)}</small>
       ${s.query.response ? `<br><b>Applicant:</b> ${esc(s.query.response)} <small>· ${dmyt(s.query.respondedAt)}</small>` : '<br><i>Awaiting the applicant.</i>'}${queryDocsNote(s.query)}</span></div>` : ''}
@@ -359,14 +406,15 @@ function viewApplicationReview(id) {
           <div><div class="k">Legal name</div><div class="v">${esc(s.legalName)}</div></div>
           <div><div class="k">Trading name</div><div class="v">${esc(s.tradingName || '—')}</div></div>
           <div><div class="k">Constitution</div><div class="v">${esc(s.constitution)}</div></div>
-          <div><div class="k">Registration</div><div class="v">${esc(s.regNumber)}</div></div>
+          <div><div class="k">Registration</div><div class="v">${esc(s.regNumber)}${regBadge(s, 'cin')}</div></div>
           <div><div class="k">Domain ID</div><div class="v">${esc(s.domainId)}</div></div>
           <div><div class="k">Incorporated</div><div class="v">${dmy(s.incorporationDate)}</div></div>
-          <div><div class="k">PAN</div><div class="v">${esc(s.pan)}</div></div>
+          <div><div class="k">PAN</div><div class="v">${esc(s.pan)}${regBadge(s, 'pan')}</div></div>
           <div><div class="k">GSTIN</div><div class="v">${esc(s.gstin)}</div></div>
-          <div><div class="k">IEC</div><div class="v">${s.iec ? esc(s.iec) : '<span class="badge b-red">Missing — mandatory</span>'}</div></div>
+          <div><div class="k">IEC</div><div class="v">${s.iec ? esc(s.iec) + regBadge(s, 'iec') : '<span class="badge b-red">Missing — mandatory</span>'}</div></div>
           <div class="span2"><div class="k">Address</div><div class="v">${esc(s.address)}</div></div>
         </div></div></div>
+        ${appDirectors(s)}
         <div class="card"><div class="card-head"><h2>Profile and contact</h2></div><div class="card-body"><div class="kv">
           <div><div class="k">Contact</div><div class="v">${esc(s.contactName)}, ${esc(s.designation)}</div></div>
           <div><div class="k">Email</div><div class="v">${esc(s.email)}</div></div>
@@ -381,10 +429,12 @@ function viewApplicationReview(id) {
           <div class="span2"><div class="k">Countries traded with</div><div class="v">${esc((s.countries || []).join(' · ') || '—')}</div></div>
           <div class="span2"><div class="k">Description</div><div class="v">${esc(s.description)}</div></div>
         </div></div></div>
+        ${appDiligence(s)}
         <div class="card"><div class="card-head"><h2>Authorised signatories</h2></div><div class="card-body tight">
           ${(s.signatories || []).length ? `<div class="tablewrap"><table class="dt">
           <thead><tr><th>Name</th><th>Email / mobile</th><th>Signs</th><th class="num">Limit (USD)</th></tr></thead>
-          <tbody>${s.signatories.map(g => `<tr><td><b>${esc(g.name)}</b><br><span style="color:var(--muted);font-size:var(--fs-xs)">${esc(g.designation)}</span></td>
+          <tbody>${s.signatories.map(g => `<tr><td><b>${esc(g.name)}</b><br><span style="color:var(--muted);font-size:var(--fs-xs)">${esc(g.designation)}</span>
+            ${sigChecked(s) ? `<br>${g.verified ? '<span class="badge b-green">Verified · eKYC and OTP</span>' : '<span class="badge b-amber">Not verified</span>'}` : ''}</td>
             <td>${esc(g.email)}<br><span style="color:var(--muted);font-size:var(--fs-xs)">${esc(g.mobile)}</span></td>
             <td>${esc(g.authority)}</td><td class="num">${g.limit ? money(g.limit) : 'No limit'}</td></tr>`).join('')}</tbody>
           </table></div>` : empty('None recorded', 'This application predates signatory capture. Collect the signatory list by clarification if needed.')}</div></div>
@@ -394,7 +444,7 @@ function viewApplicationReview(id) {
             <td>${esc(a.currency)} · ${esc(a.type)}</td><td>${a.verified ? '<span class="badge b-green">Verified</span>' : '<span class="badge b-amber">Pending</span>'}</td></tr>`).join('')}</tbody>
         </table></div></div></div>
         <div class="card"><div class="card-head"><h2>Documents</h2></div><div class="card-body">
-          ${docRows(DB.onboardDocs, s.docs || {}, 'view', { readonly:true })}</div></div>
+          ${docRows(Engine.onboardChecklist(DB, s.constitution), s.docs || {}, 'view', { readonly:true })}</div></div>
         <div class="card"><div class="card-head"><h2>Activity</h2></div><div class="card-body">${timeline(s.id)}</div></div>
       </div>
 

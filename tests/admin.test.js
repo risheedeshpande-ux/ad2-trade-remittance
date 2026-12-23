@@ -38,7 +38,11 @@ const application = over => ({
   countries: ['Italy'], requestedCurrencies: ['USD'], service: 'Both',
   signatories: [{ name: 'Meena Sundaram', designation: 'Partner', email: 'meena@coromandel.example', mobile: '+91 98400 12345', authority: 'Singly', limit: '' }],
   banks: [{ bank: 'HDFC Bank', branch: 'Guindy', accountNumber: '50200099887766', ifsc: 'HDFC0000123', currency: 'INR', type: 'Current', verified: true }],
-  docs: { coi: doc('coi'), pan: doc('pan'), gst: doc('gst'), iec: doc('iec'), addr: doc('addr') },
+  docs: { deed: doc('deed'), pan: doc('pan'), gst: doc('gst'), iec: doc('iec'), addr: doc('addr') },
+  directors: [{ name: 'Meena Sundaram', designation: 'Partner', pan: 'ABCPS1234K', docs: { dirPan: doc('dp1'), dirId: doc('di1') } },
+    { name: 'Ravi Sundaram', designation: 'Partner', pan: 'ABCPS5678L', docs: { dirPan: doc('dp2'), dirId: doc('di2') } }],
+  sourceOfFunds: 'Business revenue and export proceeds',
+  premisesPhotos: { outside: doc('premises') },
   ...over,
 });
 
@@ -147,22 +151,24 @@ test('stepped review threshold is set in USD and compared in INR at the USD refe
 
 test('onboarding rules: documents by constitution and mandatory KYC fields apply to new applications', () => {
   const db = fresh();
-  /* a partnership need not upload a certificate of incorporation */
-  const noCoi = application({ docs: { pan: doc('pan'), gst: doc('gst'), iec: doc('iec'), addr: doc('addr') } });
-  refuses(() => run(db, null, 'onboarding.submit', { application: noCoi, password: 'Welcome123' }), null, /documents/);
-  run(db, ADMIN, 'onboarding.setDocRule', { id: 'coi', constitution: 'Partnership', rule: 'not-needed' });
+  /* the list follows the constitution: a partnership gives its deed, not a certificate of incorporation */
+  assert.ok(!Engine.onboardChecklist(db, 'Partnership').some(d => d.id === 'coi'));
+  assert.ok(Engine.onboardChecklist(db, 'Private Limited').some(d => d.id === 'coi' && d.required));
+  const noDeed = application({ docs: { pan: doc('pan'), gst: doc('gst'), iec: doc('iec'), addr: doc('addr') } });
+  refuses(() => run(db, null, 'onboarding.submit', { application: noDeed, password: 'Welcome123' }), null, /Partnership deed/);
+  run(db, ADMIN, 'onboarding.setDocRule', { id: 'deed', constitution: 'Partnership', rule: 'not-needed' });
   assert.match(auditText(lastAudit(db, 'ONBOARDING')), /Partnership — before: required; after: not-needed/);
-  run(db, null, 'onboarding.submit', { application: noCoi, password: 'Welcome123' });
+  run(db, null, 'onboarding.submit', { application: noDeed, password: 'Welcome123' });
   /* IEC optional */
   refuses(() => run(db, null, 'onboarding.submit', { application: application({ domainId: 'COROTWO', pan: 'AACFC1235F', gstin: '33AACFC1235F1Z5', iec: '' }), password: 'Welcome123' }), null, /IEC/);
   run(db, ADMIN, 'onboarding.setField', { field: 'iec', required: false });
   run(db, null, 'onboarding.submit', { application: application({ domainId: 'COROTWO', pan: 'AACFC1235F', gstin: '33AACFC1235F1Z5', iec: '' }), password: 'Welcome123' });
   refuses(() => run(db, ADMIN, 'onboarding.setDocRule', { id: 'coi', rule: 'not-needed' }));
   refuses(() => run(db, MAKER, 'onboarding.setField', { field: 'iec', required: true }));
-  run(db, ADMIN, 'onboarding.addDoc', { name: 'Partnership deed', required: true });
-  assert.ok(Engine.onboardChecklist(db, 'Partnership').some(d => d.name === 'Partnership deed' && d.required));
+  run(db, ADMIN, 'onboarding.addDoc', { name: 'Import licence', required: true });
+  assert.ok(Engine.onboardChecklist(db, 'Partnership').some(d => d.name === 'Import licence' && d.required));
   run(db, ADMIN, 'onboarding.restoreRules', {});
-  assert.ok(!db.onboardDocs.some(d => d.name === 'Partnership deed'));
+  assert.ok(!db.onboardDocs.some(d => d.name === 'Import licence'));
   assert.notEqual(db.settings.kycRequired.iec, false);
 });
 

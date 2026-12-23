@@ -536,14 +536,14 @@ function wfStepper(rec, kind) {
 }
 
 /* Document rows with upload. scope names the draft the file goes into. */
-function docRows(list, docs, scope, { readonly = false } = {}) {
+function docRows(list, docs, scope, { readonly = false, extra = null } = {}) {
   if (!list.length) return empty('No documents', 'Nothing is required for this selection.');
   return `<div class="doclist">${list.map(doc => {
     const up = docs[doc.id];
     return `<div class="docrow ${up ? 'uploaded' : ''}">
       <span class="nm">${esc(doc.name)}${doc.required ? '<span class="req">*</span>' : ''}
         <small>${up ? esc(up.filename) + (up.size ? ' · ' + esc(up.size) : '')
-                    : esc(doc.note || (doc.required ? 'Required' : 'Optional'))}</small></span>
+                    : esc(doc.note || (doc.required ? 'Required' : 'Optional'))}</small>${extra ? extra(doc, up) : ''}</span>
       <span class="spacer"></span>
       ${readonly ? (up ? `<button class="btn btn-link" type="button" data-act="view-doc" data-n="${esc(up.filename)}">View</button><span class="badge b-green">On file</span>`
                        : `<span class="badge ${doc.required ? 'b-red' : 'b-grey'}">${doc.required ? 'Missing' : 'Not provided'}</span>`)
@@ -572,9 +572,9 @@ const NI = {
      that role takes, so each workspace names its own work. */
   dash:      { href:'#/ad2/dashboard',      label:'Dashboard',            chip:'DB', tone:'--chip-db' },
   queue:     { href:'#/ad2/queue',          label:'My work queue',        chip:'WQ', tone:'--chip-di', count:true },
-  apps:      { href:'#/ad2/applications',   label:'SME applications',     chip:'SA', tone:'--chip-or' },
+  apps:      { href:'#/ad2/applications',   label:'Customer applications', chip:'SA', tone:'--chip-or' },
   appsNew:   { href:'#/ad2/applications?s=mine', label:'Onboard a customer', chip:'ON', tone:'--chip-or' },
-  appsReview:{ href:'#/ad2/applications?s=review', label:'Applications to price', chip:'AP', tone:'--chip-or', n:'appsReview' },
+  appsReview:{ href:'#/ad2/applications?s=review', label:'Customer applications', chip:'CA', tone:'--chip-or', n:'appsReview' },
   appsApprove:{ href:'#/ad2/applications?s=approve', label:'Applications to approve', chip:'AA', tone:'--chip-or', n:'appsApprove' },
   dir:       { href:'#/ad2/directory',      label:'SME directory',        chip:'SD', tone:'--chip-pr' },
   myCust:    { href:'#/ad2/directory',      label:'My customers',         chip:'MC', tone:'--chip-pr' },
@@ -612,7 +612,7 @@ const NAV_BY_ROLE = {
                        ['Records', 'smeRep', 'smeInt'], ['Settings', 'smeProf', 'smeLab']],
   'SME Applicant':    [['Application', 'smeDash']],
   'AD2 Sales':        [['Home', 'dash'], ['Customers', 'myCust', 'appsNew'], ['Track', 'out', 'inw', 'bills'], ['Insight', 'reports'], ['Tools', 'lab']],
-  'AD2 Maker':        [['Home', 'dash', 'queue'], ['Onboarding', 'appsReview', 'appsNew', 'dir'], ['Verify', 'outVerify', 'inwVerify'],
+  'AD2 Maker':        [['Home', 'dash', 'queue'], ['Onboarding', 'appsReview', 'dir'], ['Verify', 'outVerify', 'inwVerify'],
                        ['Transactions', 'out', 'inw', 'bills', 'recon'], ['Insight', 'reports'], ['Tools', 'lab']],
   'AD2 Checker':      [['Home', 'dash', 'queue'], ['Authorise', 'outAuth', 'inwAuth', 'billsAccept', 'reconConfirm'],
                        ['Records', 'out', 'inw', 'bills', 'dir'], ['Insight', 'reports'], ['Tools', 'lab']],

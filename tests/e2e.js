@@ -69,7 +69,7 @@ async function startServer() {
     await step('1 register', async () => {
       await guideNext();
       await click('[data-act="ob-sample"]');
-      for (let i = 0; i < 7; i++) await click('[data-act="ob-next"]');
+      for (let i = 0; i < 9; i++) await click('[data-act="ob-next"]');
       await page.check('#declare');
       await click('[data-act="ob-submit"]');
       await idle();
