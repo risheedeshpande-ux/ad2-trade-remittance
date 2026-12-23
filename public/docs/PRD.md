@@ -38,7 +38,7 @@ The requirements call revised the BRD in ten places (C1–C10); two further chan
 | C15 | Inward purpose | None collected | The SME declares a purpose on each disposal. The workbook names **TRADE**; the Administrator can add more. |
 | C16 | EEFC | INR credit only | Proceeds may be credited to an **EEFC account in the receipt currency**, with no conversion and no rate. |
 | C17 | UFI | Manual EDPMS/IDPMS knock-off | Every confirmed or reversed bill match, and every FIRC, is reported to IDPMS/EDPMS through RBI's Unified Portal (**UFI**) — simulated, with a report reference on the record. |
-| C18 | LC | Out of scope (C9) | **LC settlement** added as an outward remittance type, with the LC number and LC copy. |
+| C18 | LC | Out of scope (C9) | LC settlement was added on review, then removed again (23 Dec 2026). LC stays out of scope. |
 | C19 | Compliance | Screening only | Every outward request and disposal is **scored** on configurable rules; High needs a written reason from maker and checker. FEMA and sanctions **declarations** are required on submission. |
 | C20 | Sales assist | Maker transacts on behalf | An **AD2 Sales** role raises requests for its customers; a maker verifies and a checker authorises. In an assisted journey the margin may be set within a configurable **band** below the approved margin. |
 | C21 | Workspaces | One AD2 menu for every role | Each role gets its **own sidebar and dashboard**; the sidebar collapses to an icon rail. |
@@ -186,7 +186,7 @@ The request **snapshots** the beneficiary details it was sent with, so later edi
 
 The master is per SME and is maintained on Profile → Beneficiary master. It records who added each payee and when it was last used. An AD2 user in the assisted journey sees and adds to that SME's master, and additions are stamped as made on the SME's behalf.
 
-**Remittance** — **product** (AIR, DIR, OTT or LC), **purpose of remittance**, the **LC number** for an LC settlement, currency (enabled currencies only), amount, requested execution date, **remitter account** (a verified INR account from the account master), and an optional free-text **Reference Number**.
+**Remittance** — **product** (AIR, DIR or OTT), **purpose of remittance**, currency (enabled currencies only), amount, requested execution date, **remitter account** (a verified INR account from the account master), and an optional free-text **Reference Number**.
 
 **Product and purpose code** come from the business team's *Purpose / Doc Policy* workbook, which replaces the provisional mapping in earlier drafts. Only the codes AD2 is approved to handle are offered: 111 unique codes (the workbook's two duplicated OTT rows, S0801 and S0802, are merged, and descriptions are tidied — "slews" → "news", "lostel" → "hostel", spacing). Selecting a product narrows the purpose codes; OTT's 110 codes are searchable. A code may sit under more than one product (S0101 appears under AIR, DIR and OTT).
 
@@ -195,7 +195,6 @@ The master is per SME and is maintained on Profile → Beneficiary master. It re
 | AIR — Advance Import Remittance | S0101, S0104, S0109, S1505 | None at payment. The Bill of Entry is due within 90 days; the payment is knocked off against the import bill once lodged |
 | DIR — Direct Import Remittance | S0101, S0102, S0104, S0109, S0501, S1505 | Settles an accepted import bill — at least one allocation is required |
 | OTT — Miscellaneous Remittance | 110 services and current-account codes (S0001–S1701) | Optional |
-| LC — Letter of Credit Settlement | S0101, S0102, S0104, S0109, S1505 | Settles an accepted import bill, like DIR. Added on review (C18) |
 
 Principal Debit Account, Fee Account, Transport Document Number and Transfer Reference are not collected.
 
@@ -209,8 +208,6 @@ Principal Debit Account, Fee Account, Transport Document Number and Transfer Ref
 | OTT | Form 145 (formerly Form 15CA) | Required |
 | OTT | Transport Document | Required when the purpose code is an import of goods (S0101, S0102, S0103, S0104, S0109, S1505, S0501); optional otherwise |
 | OTT | Form 146 (formerly Form 15CB, CA certificate) | Required above ₹5,00,000 INR equivalent; optional below |
-| LC | Letter of Credit copy, Commercial Invoice, Transport Document | Required |
-| LC | Bill of Entry | Optional |
 
 FORM_145 and FORM146 in the workbook are the Income-tax Act 2025 successors to Form 15CA and 15CB. The Administrator can change any rule (required, optional, goods-only, above threshold) and stop any purpose code being offered.
 
@@ -465,7 +462,7 @@ Seeded data is used up as journeys are run. The lab — *Test data lab* for AD2 
 
 - **Create a test business** from six profiles — approved with verified INR and EEFC accounts, suppliers (including one watchlist test payee that scores High), accepted import and export bills, a bill awaiting the checker and receipts ready to dispose; or as an application for onboarding review.
 - **Add bills & receipts** to a business.
-- **Park requests** at each stage (DIR submitted, LC verified, AIR authorised, a disposal submitted) by running the real commands as lab users, so every control still applies.
+- **Park requests** at each stage (DIR submitted, a second DIR verified, AIR authorised, a disposal submitted) by running the real commands as lab users, so every control still applies.
 
 The six test businesses are also created whenever the demo is reset. The Administrator can switch the lab off in Platform settings.
 

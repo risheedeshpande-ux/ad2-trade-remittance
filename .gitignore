@@ -7,3 +7,6 @@ node_modules/
 test-results/
 .claude/CHANGELOG.md
 supertool
+
+# Personal work log (not for shipping)
+.Codex/CHANGELOG.md

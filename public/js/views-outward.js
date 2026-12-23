@@ -68,7 +68,7 @@ function newOutwardDraft(from) {
     id:null, smeId:ctxSmeId(), beneficiaryId:'', beneficiary:'', beneficiaryCountry:'', beneficiaryAccount:'',
     beneficiaryBank:'', beneficiaryBankCountry:'', swift:'',
     currency:'', amount:'', remittanceType:'', purposeCode:'', executionDate:todayISO(), debitAccountId:'',
-    referenceNumber:'', lcNumber:'', allocations:[], docs:{}, rate:RATE_NONE(), purposeQuery:null,
+    referenceNumber:'', allocations:[], docs:{}, rate:RATE_NONE(), purposeQuery:null,
     declarations:{ fema:false, ofac:false }, marginOverride:null, amountFromBills:true,
   };
   if (!from) return base;
@@ -90,8 +90,8 @@ function outwardQuote(d, me) {
   const rate = d.rate.mode === 'none' || (rq && !rq.rate) ? liveRate(me, d.currency, 'out', acting() && isAD2() ? d.marginOverride : null) : rq ? rq.rate : d.rate.customerRate;
   /* bank-priced: fixed charges only; the rest is set when AD2 applies the rate */
   if (bankPriced(me)) {
-    const charges = ((me.config || {}).charges || []).map(c => c.basis === 'Fixed'
-      ? { name: c.name, amount: c.byCurrency && c.byCurrency[d.currency] != null ? c.byCurrency[d.currency] : c.value } : { name: c.name, amount: null, pct: c.value });
+    const charges = Engine.withGst(((me.config || {}).charges || []).map(c => c.basis === 'Fixed'
+      ? { name: c.name, amount: c.byCurrency && c.byCurrency[d.currency] != null ? c.byCurrency[d.currency] : c.value } : { name: c.name, amount: null, pct: c.value }));
     return { amt, rate: null, charges, inrAmt: 0, debit: null, pending: true };
   }
   const charges = me ? Engine.chargesFor(me, amt, rate, d.currency) : [];
@@ -209,11 +209,8 @@ function viewOutwardNew() {
               <div class="prodpick">${productsFor('outward').map(x => `
                 <button type="button" class="prod ${d.remittanceType === x.id ? 'on' : ''}" data-act="or-product" data-id="${x.id}" aria-pressed="${d.remittanceType === x.id}">
                   <b>${esc(x.id)}</b><span>${esc(x.label)}</span><small>${plural(purposesFor(x.id).length, 'purpose code')}</small></button>`).join('')}</div>
-              <div class="hint">${prod ? esc(prod.hint) : 'From the purpose and document policy: AIR, DIR and OTT, plus LC.'}</div>
+              <div class="hint">${prod ? esc(prod.hint) : 'From the purpose and document policy: AIR, DIR and OTT.'}</div>
               <div class="err">Select a product.</div></div>
-            ${prod && prod.id === 'LC' ? `<div class="f span2" data-fld="lcNumber"><label for="or-lcNumber">Letter of credit number<span class="req">*</span></label>
-              <input id="or-lcNumber" data-ork="lcNumber" type="text" maxlength="30" value="${esc(d.lcNumber || '')}" placeholder="e.g. ILC/2026/0457">
-              <div class="hint">The import LC this payment settles. Attach the LC copy below.</div><div class="err">Enter the LC number.</div></div>` : ''}
             <div class="f span2" data-fld="purposeCode"><label for="or-purpose">Purpose of remittance<span class="req">*</span></label>
               ${prod ? purposePickerHTML({ id:'or-purpose', list: purposesFor(prod.id), value: d.purposeCode, query: d.purposeQuery,
                   placeholder: `Search ${purposesFor(prod.id).length} purpose codes — type a code or a word, e.g. freight, software, S0102` })
@@ -271,8 +268,7 @@ function viewOutwardNew() {
 function outwardMissing(d) {
   const m = [];
   if (!d.beneficiary) m.push('Beneficiary');
-  if (!d.remittanceType) m.push('Product (AIR, DIR, OTT or LC)');
-  if (d.remittanceType === 'LC' && !String(d.lcNumber || '').trim()) m.push('Letter of credit number');
+  if (!d.remittanceType) m.push('Product (AIR, DIR or OTT)');
   if (!d.purposeCode) m.push('Purpose code');
   if (!d.currency) m.push('Currency');
   if (!(Number(d.amount) > 0)) m.push('Amount');
@@ -368,7 +364,7 @@ function viewOutwardDetail(id) {
         <div class="card"><div class="card-head"><h2>Remittance</h2></div><div class="card-body"><div class="kv">
           <div><div class="k">Currency</div><div class="v">${esc(o.currency || '—')}</div></div>
           <div><div class="k">Amount</div><div class="v big">${money(o.amount)}</div></div>
-          <div><div class="k">Product</div><div class="v">${esc(productLabel(o.remittanceType))}${o.lcNumber ? '<br><small>LC ' + esc(o.lcNumber) + '</small>' : ''}</div></div>
+          <div><div class="k">Product</div><div class="v">${esc(productLabel(o.remittanceType))}</div></div>
           <div class="span2"><div class="k">Purpose of remittance</div><div class="v">${esc(purposeLabel(o.purposeCode))}</div></div>
           <div><div class="k">Execution date</div><div class="v">${dmy(o.executionDate)}</div></div>
           <div><div class="k">Remitter account</div><div class="v">${a ? esc(a.bank + ' · ' + a.accountNumber) : '—'}</div></div>
@@ -487,7 +483,7 @@ function mt103(o) {
     ':59:/' + (o.beneficiaryAccount || ''),
     (o.beneficiary || '').toUpperCase().slice(0, 35),
     (o.beneficiaryCountry || '').toUpperCase().slice(0, 35),
-    ':70:/PURP/' + o.purposeCode + ' ' + o.remittanceType + (o.lcNumber ? ' LC ' + o.lcNumber.toUpperCase() : '') + (o.referenceNumber ? ' REF ' + o.referenceNumber.toUpperCase() : ''),
+    ':70:/PURP/' + o.purposeCode + ' ' + o.remittanceType + (o.referenceNumber ? ' REF ' + o.referenceNumber.toUpperCase() : ''),
     ':71A:OUR',
     ':72:/IEC/' + (s?.iec || '') + ' /RATE/' + (o.rate.customerRate || 0).toFixed(4),
     '-}',

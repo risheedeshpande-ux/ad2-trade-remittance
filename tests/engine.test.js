@@ -30,7 +30,11 @@ const application = over => ({
   exportVolume: 'USD 1,000,000', countries: ['Italy', 'Germany'], requestedCurrencies: ['USD', 'EUR'], service: 'Both',
   signatories: [{ name: 'Meena Sundaram', designation: 'CFO', email: 'meena@coromandel.example', mobile: '+91 98400 12345', authority: 'Singly', limit: '' }],
   banks: [{ bank: 'HDFC Bank', branch: 'Guindy', accountNumber: '50200099887766', ifsc: 'HDFC0000123', currency: 'INR', type: 'Current', verified: true }],
-  docs: { coi: doc('coi'), pan: doc('pan'), gst: doc('gst'), iec: doc('iec'), addr: doc('addr') },
+  docs: { coi: doc('coi'), pan: doc('pan'), gst: doc('gst'), iec: doc('iec'), addr: doc('addr'), board: doc('board'), ubo: doc('ubo') },
+  directors: [{ name: 'Meena Sundaram', designation: 'Director', pan: 'ABCPS1234K', docs: { dirPan: doc('dp1'), dirId: doc('di1') } },
+    { name: 'Ravi Sundaram', designation: 'Director', pan: 'ABCPS5678L', docs: { dirPan: doc('dp2'), dirId: doc('di2') } }],
+  sourceOfFunds: 'Business revenue and export proceeds',
+  premisesPhotos: { outside: doc('premises') },
   ...over,
 });
 const pricing = { permission: 'Both', currencies: ['USD', 'EUR'], margins: { USD: 50 },
@@ -40,7 +44,7 @@ const pricing = { permission: 'Both', currencies: ['USD', 'EUR'], margins: { USD
 test('seed is consistent', () => {
   const db = Engine.freshState(SEED);
   assert.equal(db.purposeCodes.length, 111);
-  assert.deepEqual(db.products.map(p => [p.id, p.purposes.length]), [['AIR', 4], ['DIR', 6], ['OTT', 110], ['LC', 5], ['TRADE', 0]]);
+  assert.deepEqual(db.products.map(p => [p.id, p.purposes.length]), [['AIR', 4], ['DIR', 6], ['OTT', 110], ['TRADE', 0]]);
   db.products.forEach(p => p.purposes.forEach(c => assert.ok(db.purposeCodes.find(x => x.code === c), c)));
   db.outward.forEach(o => assert.ok(db.products.find(p => p.id === o.remittanceType), o.id));
   /* bill balances agree with the confirmed ledger */
@@ -308,28 +312,26 @@ test('disposal to an EEFC account credits foreign currency with no conversion', 
   assert.equal(eefc.balance, before + 20000);
 });
 
-test('LC settlement, compliance risk and the assisted margin band', () => {
+test('DIR settlement, compliance risk and the assisted margin band', () => {
   const db = Engine.freshState(SEED);
   const ARC = who('ARCADIACOMP', 'SMEUSER');
   const base = { beneficiaryId: 'BEN-006', beneficiary: 'Ruiyang Precision Pte Ltd', beneficiaryCountry: 'Singapore', beneficiaryAccount: '0033-991-4471',
     beneficiaryBank: 'DBS Bank', beneficiaryBankCountry: 'Singapore', swift: 'DBSSSGSG', currency: 'SGD', amount: 20000,
-    remittanceType: 'LC', purposeCode: 'S0102', executionDate: '2026-09-30', debitAccountId: 'BA-004',
+    remittanceType: 'DIR', purposeCode: 'S0102', executionDate: '2026-09-30', debitAccountId: 'BA-004',
     rate: { mode: 'booked', bookedAt: NOW }, allocations: [{ billId: 'BL-24007', amount: 20000 }],
-    docs: { lccopy: doc('lc'), invoice: doc('inv'), transport: doc('bl') }, declarations: DEC };
-  refuses(() => run(db, ARC, 'outward.submit', { draft: base }), /letter of credit number/);
-  const id = run(db, ARC, 'outward.submit', { draft: { ...base, lcNumber: 'ILC/2026/0457' } }).id;
+    docs: { invoice: doc('inv'), transport: doc('bl'), boe: doc('boe') }, declarations: DEC };
+  const id = run(db, ARC, 'outward.submit', { draft: base }).id;
   const o = db.outward.find(x => x.id === id);
-  assert.equal(o.lcNumber, 'ILC/2026/0457');
   assert.equal(o.risk.level, 'Low');
   /* an SME cannot change its own margin */
-  refuses(() => run(db, ARC, 'outward.submit', { draft: { ...base, lcNumber: 'X1', allocations: [{ billId: 'BL-24007', amount: 1000 }], amount: 1000, rate: { mode: 'booked', bookedAt: NOW, margin: 10 } } }), /Only AD2/);
+  refuses(() => run(db, ARC, 'outward.submit', { draft: { ...base, allocations: [{ billId: 'BL-24007', amount: 1000 }], amount: 1000, rate: { mode: 'booked', bookedAt: NOW, margin: 10 } } }), /Only AD2/);
   /* AD2 in the assisted journey can, within the band */
   const m = Engine.marginFor(db, db.smes.find(s => s.id === 'SME-1002'), 'SGD');
-  refuses(() => run(db, MAKER, 'outward.submit', { actingFor: 'SME-1002', draft: { ...base, lcNumber: 'X2', amount: 1000, allocations: [{ billId: 'BL-24007', amount: 1000 }], rate: { mode: 'booked', bookedAt: NOW, margin: m - 20 } } }), /between/);
-  const aid = run(db, MAKER, 'outward.submit', { actingFor: 'SME-1002', draft: { ...base, lcNumber: 'X3', amount: 1000, allocations: [{ billId: 'BL-24007', amount: 1000 }], rate: { mode: 'booked', bookedAt: NOW, margin: m - 5 } } }).id;
+  refuses(() => run(db, MAKER, 'outward.submit', { actingFor: 'SME-1002', draft: { ...base, amount: 1000, allocations: [{ billId: 'BL-24007', amount: 1000 }], rate: { mode: 'booked', bookedAt: NOW, margin: m - 20 } } }), /between/);
+  const aid = run(db, MAKER, 'outward.submit', { actingFor: 'SME-1002', draft: { ...base, amount: 1000, allocations: [{ billId: 'BL-24007', amount: 1000 }], rate: { mode: 'booked', bookedAt: NOW, margin: m - 5 } } }).id;
   assert.equal(db.outward.find(x => x.id === aid).rate.margin, m - 5);
   /* a watchlist beneficiary scores High and needs a written reason */
-  const hid = run(db, ARC, 'outward.submit', { draft: { ...base, lcNumber: 'X4', amount: 1000, allocations: [{ billId: 'BL-24007', amount: 1000 }], beneficiaryId: '', beneficiary: 'Blocked Trading LLC', beneficiaryCountry: 'Iran' } }).id;
+  const hid = run(db, ARC, 'outward.submit', { draft: { ...base, amount: 1000, allocations: [{ billId: 'BL-24007', amount: 1000 }], beneficiaryId: '', beneficiary: 'Blocked Trading LLC', beneficiaryCountry: 'Iran' } }).id;
   const h = db.outward.find(x => x.id === hid);
   assert.equal(h.risk.level, 'High');
   const checks = { documents: true, sanctions: true, purpose: true, beneficiary: true };
@@ -583,8 +585,10 @@ test('SWIFT charge by payment currency, flat value for the rest and for older re
     allocations: [{ billId: 'BL-24014', amount: 45000 }], docs: { transport: doc('t'), invoice: doc('i'), boe: doc('b') }, declarations: DEC,
     rate: { mode: 'booked', bookedAt: NOW } } }).id;
   const o = db.outward.find(x => x.id === id);
-  assert.deepEqual(o.charges, [{ name: 'Transaction handling fee', amount: 500 }, { name: 'SWIFT charge', amount: 1800 }]);
-  assert.equal(o.debitInr, Math.round((o.inrAmount + 2300) * 100) / 100);
+  /* GST at 18% on the charges is its own line and part of the debit */
+  assert.deepEqual(o.charges, [{ name: 'Transaction handling fee', amount: 500 }, { name: 'SWIFT charge', amount: 1800 },
+    { name: 'GST on charges (18%)', amount: 414, gst: true }]);
+  assert.equal(o.debitInr, Math.round((o.inrAmount + 2714) * 100) / 100);
 });
 
 test('a query reaches the customer: bell and email, deep-linked, seen only by that customer', () => {
@@ -643,17 +647,17 @@ test('a query can ask for documents; the answer must carry them, and may add mor
   const db = Engine.freshState(SEED);
   const MER = who('MERIDIANTEX', 'SMEUSER');
   /* onboarding: ticked from the onboarding list, plus a named one */
-  run(db, MAKER, 'onboarding.clarify', { smeId: 'SME-1005', question: 'Send these', requestDocs: ['pan', 'nope'], otherDocs: ['Board resolution', ' '] });
+  run(db, MAKER, 'onboarding.clarify', { smeId: 'SME-1005', question: 'Send these', requestDocs: ['propPan', 'pan', 'nope'], otherDocs: ['Board resolution', ' '] });
   const s = db.smes.find(x => x.id === 'SME-1005');
-  assert.deepEqual(s.query.docs.map(d => d.id), ['pan', 'other1']);
-  assert.deepEqual(db.emails[0].docs, ['PAN card', 'Board resolution']);
-  assert.match(db.emails[0].body, /Documents requested:\n  - PAN card\n  - Board resolution/);
+  assert.deepEqual(s.query.docs.map(d => d.id), ['propPan', 'other1']);
+  assert.deepEqual(db.emails[0].docs, ['PAN card of the proprietor or individual', 'Board resolution']);
+  assert.match(db.emails[0].body, /Documents requested:\n  - PAN card of the proprietor or individual\n  - Board resolution/);
   const app = db.logins.find(l => l.smeId === 'SME-1005'), APP = who(app.domainId, app.loginId);
-  refuses(() => run(db, APP, 'onboarding.respond', { response: 'Here', docs: { pan: doc('pan') } }), /Board resolution/);
-  run(db, APP, 'onboarding.respond', { response: 'Here', docs: { pan: doc('pan2'), other1: doc('br'), extra1: doc('x'), junk: doc('j') } });
-  assert.equal(s.docs.pan.filename, 'pan2.pdf');
+  refuses(() => run(db, APP, 'onboarding.respond', { response: 'Here', docs: { propPan: doc('pan') } }), /Board resolution/);
+  run(db, APP, 'onboarding.respond', { response: 'Here', docs: { propPan: doc('pan2'), other1: doc('br'), extra1: doc('x'), junk: doc('j') } });
+  assert.equal(s.docs.propPan.filename, 'pan2.pdf');
   assert.ok(!s.docs.other1 && !s.docs.junk, 'only checklist documents join the record');
-  assert.deepEqual(Object.values(s.query.received).map(f => f.name), ['PAN card', 'Board resolution', 'Additional document']);
+  assert.deepEqual(Object.values(s.query.received).map(f => f.name), ['PAN card of the proprietor or individual', 'Board resolution', 'Additional document']);
   /* outward: the payment's own checklist */
   const id = run(db, MAKER, 'lab.queue', { smeId: 'SME-1001' }).ids[0];
   const o = db.outward.find(x => x.id === id);

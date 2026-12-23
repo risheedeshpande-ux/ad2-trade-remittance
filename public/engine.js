@@ -169,10 +169,20 @@
 
   /* A fixed charge may carry an INR amount per payment currency (SWIFT); the flat value covers the rest. */
   function chargesFor(s, amt, rate, cur) {
-    return ((s.config && s.config.charges) || []).map(c => ({
+    return withGst(((s.config && s.config.charges) || []).map(c => ({
       name: c.name,
       amount: round2(c.basis === 'Fixed' ? (c.byCurrency && c.byCurrency[cur] != null ? c.byCurrency[cur] : c.value) : amt * rate * c.value / 100),
-    }));
+    })));
+  }
+  /* GST at 18% on the bank's charges, shown as its own line and included in
+     the debit. Before the rate is applied a percentage charge has no amount,
+     so neither has the GST on it. */
+  const GST_RATE = 18, GST_NAME = `GST on charges (${GST_RATE}%)`;
+  function withGst(charges) {
+    if (!charges.length || charges.some(c => c.name === GST_NAME)) return charges;
+    const open = charges.some(c => c.amount == null);
+    return [...charges, open ? { name: GST_NAME, amount: null, pct: GST_RATE, gst: true }
+      : { name: GST_NAME, amount: round2(charges.reduce((t, c) => t + c.amount, 0) * GST_RATE / 100), gst: true }];
   }
 
   /* ---------- compliance scoring ---------------------------------------------
@@ -397,6 +407,7 @@
     const seedStamp = at => ({ fema: true, ofac: true, at });
     db.outward.forEach(o => {
       fill(o, o.remittanceType, o.purposeCode, o.amount * (o.rate.customerRate || 0));
+      if (o.charges) o.charges = withGst(o.charges);
       if (o.rate.customerRate && o.inrAmount == null) {
         o.inrAmount = round2(o.amount * o.rate.customerRate);
         o.debitInr = round2(o.inrAmount + (o.charges || []).reduce((t, c) => t + c.amount, 0));
@@ -429,7 +440,7 @@
     });
     db.smes.forEach(s => {
       s.pendingWith = smePendingWith(s.status);
-      if (!s.docs) { s.docs = {}; (db.onboardDocs || []).forEach(d => { s.docs[d.id] = { filename: `${s.id}-${d.id}.pdf`, size: '210 KB', type: 'application/pdf', at: s.submittedAt }; }); }
+      if (!s.docs) { s.docs = {}; onboardChecklist(db, s.constitution).forEach(d => { s.docs[d.id] = { filename: `${s.id}-${d.id}.pdf`, size: '210 KB', type: 'application/pdf', at: s.submittedAt }; }); }
     });
     /* Ready-to-use test businesses, each with its own accounts, bills and
        receipts, so every journey can be tried on more than one business. */
@@ -461,18 +472,139 @@
   const kyc = db => (db.settings || {}).kycRequired || {};
   /* the onboarding documents for a constitution: each document's own rule,
      unless the admin set another for that constitution */
-  const onboardChecklist = (db, constitution) => (db.onboardDocs || []).map(d => {
+  const onboardChecklist = (db, constitution, scope) => (db.onboardDocs || [])
+    .filter(d => (d.scope || 'entity') === (scope || 'entity')).map(d => {
     const r = (d.byConstitution || {})[constitution] || (d.required ? 'required' : 'optional');
-    return { id: d.id, name: d.name, required: r === 'required', rule: r };
+    return { id: d.id, name: d.name, required: r === 'required', rule: r, prefill: !!d.prefill, note: d.note || null };
   }).filter(d => d.rule !== 'not-needed');
-  function readApplication(db, app) {
+  /* Who the people page is about, and how many need KYC: one for a business
+     that has only one person to ask about, otherwise settings.minDirectors
+     (two of the three a board resolution typically names; the 18 Dec rule
+     carried over from the travel portal). */
+  const SOLE = { Proprietorship: 'proprietor', Individual: 'individual', HUF: 'karta' };
+  const peopleWord = c => SOLE[c] || (c === 'Partnership' ? 'partner' : 'director');
+  const minPeople = (db, c) => SOLE[c] ? 1 : Math.max(1, Number((db.settings || {}).minDirectors) || 2);
+  /* A company or partnership has a CIN / LLPIN / firm registration; a
+     proprietor, karta or individual has none to give. GSTIN follows the GST
+     certificate's rule for the constitution (optional for an Individual). */
+  const needsRegNumber = c => !SOLE[c];
+  const needsGstin = (db, c) => onboardChecklist(db, c).some(d => d.id === 'gst' && d.required);
+  /* director eKYC, SIMULATED like the signatory check; tied to name and PAN */
+  const directorKey = g => [g.name, g.pan].map(x => String(x || '').trim().toLowerCase()).join('|');
+  function directorCheck(g) {
+    g = g || {};
+    if (!String(g.name || '').trim()) return { ok: false, detail: 'Enter the name first.' };
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(String(g.pan || '').trim().toUpperCase())) return { ok: false, detail: 'Enter a PAN like AAAAA9999A to run eKYC.' };
+    return { ok: true, key: directorKey(g), detail: 'Identity verified by eKYC against the PAN' };
+  }
+  const monthsSince = (iso, now) => {
+    const a = new Date(String(iso || '') + 'T00:00:00Z'), b = new Date(now || Date.now());
+    if (isNaN(a) || isNaN(b)) return null;
+    return (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + (b.getUTCMonth() - a.getUTCMonth()) - (b.getUTCDate() < a.getUTCDate() ? 1 : 0);
+  };
+  const FUNDS = ['Business revenue and export proceeds', 'Own funds or retained earnings', 'Bank credit line or working capital', 'A mix of these'];
+
+  /* Document reading at onboarding (DocAI), SIMULATED. The form asks for
+     documents before anything is typed, so this stands in for the reader.
+     Deterministic from the file name, so a walkthrough and a test see the same
+     read. It returns only what that document carries; a field it could not
+     read is absent, never guessed. The screen fills only empty fields. */
+  const hashOf = (seed, mul) => String(seed).split('').reduce((h, c) => (h * mul + c.charCodeAt(0)) >>> 0, 7);
+  const digits = (seed, n) => { let h = hashOf(seed, 31), o = ''; while (o.length < n) { h = (h * 1103515245 + 12345) >>> 0; o += h % 10; } return o; };
+  const letters = (seed, n) => { let h = hashOf(seed, 37), o = ''; while (o.length < n) { h = (h * 1103515245 + 12345) >>> 0; o += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[h % 26]; } return o; };
+  const OB_WORDS = [['Konkan', 'Exports'], ['Narmada', 'Polymers'], ['Sahyadri', 'Castings'], ['Vindhya', 'Textiles'],
+    ['Godavari', 'Agro Foods'], ['Malabar', 'Spices'], ['Aravalli', 'Engineering'], ['Kaveri', 'Fabrics']];
+  const OB_PEOPLE = ['Anand Kulkarni', 'Priya Rao', 'Meenal Bhosale', 'Vikram Shah', 'Rohit Iyer', 'Shalini Nair',
+    'Farhan Qureshi', 'Isha Kapoor', 'Rahul Desai', 'Neha Bose'];
+  const OB_TITLES = ['Director', 'Managing Director', 'Director — Finance', 'Whole-time Director'];
+  const SUFFIX = { 'Private Limited': 'Private Limited', 'Public Limited': 'Limited', Partnership: 'LLP' };
+  const PAN_KIND = { 'Private Limited': 'C', 'Public Limited': 'C', Partnership: 'F', HUF: 'H', Proprietorship: 'P', Individual: 'P' };
+  function extractOnboard(docId, file, hint) {
+    hint = hint || {};
+    const seed = String((file && file.filename) || docId);
+    const w = OB_WORDS[hashOf(seed, 31) % OB_WORDS.length], con = hint.constitution || 'Private Limited';
+    const legal = hint.legalName || `${w[0]} ${w[1]}${SUFFIX[con] ? ' ' + SUFFIX[con] : ''}`;
+    const year = 2010 + (seed.length % 12), day = String(10 + (seed.length % 18)), mon = String(1 + (seed.length % 9)).padStart(2, '0');
+    const people = (n, title, mul) => { const k = hashOf(seed, mul) % OB_PEOPLE.length;
+      return Array.from({ length: n }, (_, i) => ({ name: OB_PEOPLE[(k + i) % OB_PEOPLE.length], designation: title || OB_TITLES[(k + i) % OB_TITLES.length] })); };
+    const pan = () => letters(seed, 3) + (docId === 'pan' ? PAN_KIND[con] || 'C' : 'P') + letters(seed + 'n', 1) + digits(seed, 4) + letters(seed + 'z', 1);
+    let fields = {};
+    switch (docId) {
+      case 'coi': fields = { legalName: legal, incorporationDate: `${year}-${mon}-${day}`,
+        regNumber: (con === 'Public Limited' ? 'L' : 'U') + '28999' + letters(seed, 2) + year + (con === 'Public Limited' ? 'PLC' : 'PTC') + digits(seed + 'x', 6) }; break;
+      case 'deed': fields = { legalName: legal, incorporationDate: `${year}-${mon}-${day}`, regNumber: letters(seed, 3) + '-' + digits(seed, 4) }; break;
+      case 'hufDeed': fields = { legalName: legal, incorporationDate: `${year}-${mon}-${day}` }; break;
+      case 'pan': case 'propPan': case 'dirPan': fields = { pan: pan() }; break;
+      case 'gst': { const p = /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(hint.pan || '') ? hint.pan : letters(seed, 5) + digits(seed, 4) + letters(seed + 'h', 1);
+        fields = { gstin: String(10 + (seed.length * 7) % 27) + p + '1Z' + digits(seed + 'k', 1), tradingName: legal.replace(/\s+(Private Limited|Limited|LLP)$/i, '') }; break; }
+      case 'iec': fields = { iec: digits(seed + 'i', 10) }; break;
+      case 'addr': fields = { address: 'Plot ' + digits(seed, 3) + ', ' + ['MIDC Bhosari, Pune 411026', 'Peenya Industrial Area, Bengaluru 560058',
+        'GIDC Vatva, Ahmedabad 382445', 'Ambattur Industrial Estate, Chennai 600058'][seed.length % 4] }; break;
+      case 'board': fields = { directors: people(3, null, 29) }; break;
+      case 'ubo': fields = { directors: people(2, 'Beneficial owner', 37) }; break;
+      default: return { docId, fields: {}, reason: 'Filed with the application. Nothing on this document is read automatically.' };
+    }
+    return { docId, fields, confidence: 0.93, reason: 'Read off the document and filled in on the later pages. Check each field.' };
+  }
+
+  /* Registry checks at onboarding: PAN with the Income Tax Department, CIN or
+     LLPIN with MCA, IEC with DGFT. SIMULATED, like PennyDrop: a well-formed
+     identifier passes and reports what the registry would return. The
+     application screen and the engine share this, so the bank sees the same
+     result the applicant saw. */
+  const PAN_TYPES = { C: 'Company', F: 'Firm / LLP', P: 'Individual', H: 'HUF', T: 'Trust', A: 'Association of persons',
+    B: 'Body of individuals', G: 'Government', L: 'Local authority', J: 'Artificial juridical person' };
+  const REGISTRY = {
+    pan: { field: 'pan', label: 'PAN', source: 'Income Tax Department' },
+    cin: { field: 'regNumber', label: 'CIN / LLPIN', source: 'Ministry of Corporate Affairs' },
+    iec: { field: 'iec', label: 'IEC', source: 'DGFT' },
+  };
+  function registryCheck(kind, value, legalName) {
+    const r = REGISTRY[kind];
+    if (!r) fail('Unknown registry check.');
+    const v = String(value || '').trim().toUpperCase();
+    const base = { kind, label: r.label, source: r.source, value: v };
+    const no = detail => ({ ...base, ok: false, detail });
+    if (!v) return no(`Enter the ${r.label} first.`);
+    const name = String(legalName || '').trim();
+    if (kind === 'pan') {
+      if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(v)) return no('No PAN found. A PAN looks like AAAAA9999A.');
+      return { ...base, ok: true, detail: `Valid · ${PAN_TYPES[v[3]] || 'Other'}${name ? ' · name matches ' + name : ''}` };
+    }
+    if (kind === 'cin') {
+      const cin = /^([LU])([0-9]{5})([A-Z]{2})([0-9]{4})([A-Z]{3})([0-9]{6})$/.exec(v);
+      if (cin) return { ...base, ok: true, detail: `Active · ${cin[1] === 'L' ? 'listed' : 'unlisted'} company registered in ${cin[4]}${name ? ' · ' + name : ''}` };
+      if (/^[A-Z]{3}-[0-9]{4}$/.test(v)) return { ...base, ok: true, detail: `Active LLP${name ? ' · ' + name : ''}` };
+      return no('No company found. A CIN has 21 characters (e.g. U29220KA2017PTC100123); an LLPIN looks like AAA-1234.');
+    }
+    if (!/^[A-Z0-9]{10}$/.test(v)) return no('No IEC found. An IEC has 10 letters or digits.');
+    return { ...base, ok: true, detail: `Active${name ? ' · ' + name : ''} · not on the DGFT denied entity list` };
+  }
+  /* Signatory verification, also SIMULATED: identity by eKYC and mobile by OTP.
+     The key ties a result to the details checked, so an edit needs a fresh check. */
+  const signatoryKey = g => [g.name, g.mobile].map(x => String(x || '').trim().toLowerCase()).join('|');
+  function signatoryCheck(g) {
+    g = g || {};
+    if (!String(g.name || '').trim()) return { ok: false, detail: 'Enter the signatory’s name first.' };
+    if (!/^\+?[0-9 \-]{8,20}$/.test(String(g.mobile || '').trim())) return { ok: false, detail: 'Enter a valid mobile number to send the OTP.' };
+    return { ok: true, key: signatoryKey(g), detail: 'Identity verified by eKYC · mobile confirmed by OTP' };
+  }
+
+  function readApplication(db, app, now) {
     app = app || {};
+    /* The contact is the signatory who signs singly (else the first named):
+       the form stopped asking for a contact separately, as the travel portal
+       did on 19 Dec, because asking twice is how the two disagree. A desk
+       capture that passes its own contact fields still wins. */
+    const named = Array.isArray(app.signatories) ? app.signatories.filter(g => g && g.name) : [];
+    const contact = named.find(g => g.authority === 'Singly') || named[0] || {};
+    const con = oneOf(app.constitution, db.constitutions, 'Constitution');
     const out = {
       legalName: txt(app.legalName, 'Legal name', { max: 150 }),
       tradingName: txt(app.tradingName, 'Trading name', { max: 100, required: false }),
-      constitution: oneOf(app.constitution, db.constitutions, 'Constitution'),
+      constitution: con,
       incorporationDate: date(app.incorporationDate, 'Incorporation date'),
-      regNumber: txt(app.regNumber, 'Registration number', { max: 40 }),
+      regNumber: txt(app.regNumber, 'Registration number', { max: 40, required: needsRegNumber(con) }),
       country: txt(app.country || 'India', 'Country', { max: 60 }),
       address: txt(app.address, 'Registered address', { max: 400 }),
       domainId: txt(String(app.domainId || '').toUpperCase(), 'Domain ID', { max: 12, pattern: /^[A-Z0-9]{3,12}$/,
@@ -480,14 +612,14 @@
       ad2Name: 'AD2 Trade Services', category: 'SME',
       pan: txt(String(app.pan || '').toUpperCase(), 'PAN', { max: 10, pattern: /^[A-Z]{5}[0-9]{4}[A-Z]$/,
         patternMsg: 'PAN must look like AAAAA9999A.' }),
-      gstin: txt(String(app.gstin || '').toUpperCase(), 'GSTIN', { max: 15, pattern: /^[0-9]{2}[A-Z0-9]{13}$/,
+      gstin: txt(String(app.gstin || '').toUpperCase(), 'GSTIN', { max: 15, pattern: /^[0-9]{2}[A-Z0-9]{13}$/, required: needsGstin(db, con),
         patternMsg: 'GSTIN must be 15 characters starting with the two-digit state code.' }),
       iec: txt(String(app.iec || '').toUpperCase(), 'IEC', { max: 10, pattern: /^[A-Z0-9]{10}$/, required: kyc(db).iec !== false,
         patternMsg: 'IEC must be 10 letters or digits. It is mandatory for regular exporters and importers.' }),
-      contactName: txt(app.contactName, 'Contact name', { max: 100 }),
-      designation: txt(app.designation, 'Designation', { max: 80 }),
-      email: txt(app.email, 'Email', { max: 120, pattern: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, patternMsg: 'Enter a valid email address.' }),
-      mobile: txt(app.mobile, 'Mobile number', { max: 20, pattern: /^\+?[0-9 \-]{8,20}$/, patternMsg: 'Enter a valid mobile number.' }),
+      contactName: txt(app.contactName || contact.name, 'Contact name', { max: 100 }),
+      designation: txt(app.designation || contact.designation, 'Designation', { max: 80 }),
+      email: txt(app.email || contact.email, 'Email', { max: 120, pattern: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, patternMsg: 'Enter a valid email address.' }),
+      mobile: txt(app.mobile || contact.mobile, 'Mobile number', { max: 20, pattern: /^\+?[0-9 \-]{8,20}$/, patternMsg: 'Enter a valid mobile number.' }),
       industry: txt(app.industry, 'Industry', { max: 100 }),
       description: txt(app.description, 'Business description', { max: 1000 }),
       importVolume: txt(app.importVolume, 'Expected annual import volume', { max: 60, required: false }),
@@ -514,6 +646,8 @@
         mobile: txt(g.mobile, L + ' mobile', { max: 20, pattern: /^\+?[0-9 \-]{8,20}$/, patternMsg: `Enter a valid mobile number for ${L.toLowerCase()}.` }),
         authority: oneOf(g.authority, ['Singly', 'Jointly'], L + ' signing authority'),
         limit: lim == null ? null : round2(lim),
+        /* kept only if it was verified with the details being submitted */
+        verified: !!g.verified && g.verified === signatoryKey(g),
       };
     });
     const curs = Array.isArray(app.requestedCurrencies) ? app.requestedCurrencies.filter(c => currencyCodes(db).includes(c)) : [];
@@ -531,9 +665,69 @@
       type: oneOf(b.type || 'Current', ['Current', 'EEFC', 'Savings'], `Bank ${i + 1} account type`),
       verified: bool(b.verified),
     }));
-    out.docs = docsIn(app.docs, (db.onboardDocs || []).map(d => d.id));
-    const miss = onboardChecklist(db, out.constitution).filter(d => d.required && !out.docs[d.id]).map(d => d.name);
-    need(!miss.length, 'Upload the required documents: ' + miss.join(', ') + '.', miss);
+    const entity = onboardChecklist(db, out.constitution);
+    out.docs = docsIn(app.docs, entity.map(d => d.id));
+    const miss = entity.filter(d => d.required && !out.docs[d.id]).map(d => d.name);
+    need(!miss.length, `Upload the documents a ${out.constitution} needs: ` + miss.join(', ') + '.', miss);
+
+    /* Directors or partners. A row with a PAN is a KYC subject and needs its
+       documents; a row with only a name is one of the others a board
+       resolution names, recorded so the bank sees who runs the business but
+       not asked for documents ("two of three", not "all three"). */
+    const word = peopleWord(out.constitution), Word = word[0].toUpperCase() + word.slice(1), min = minPeople(db, out.constitution);
+    const dirDocs = onboardChecklist(db, out.constitution, 'director');
+    out.directors = (Array.isArray(app.directors) ? app.directors.slice(0, 12) : []).filter(g => g && (g.name || g.pan)).map((g, i) => {
+      const L = `${Word} ${i + 1}`, isKyc = !!String(g.pan || '').trim();
+      const rec = {
+        name: txt(g.name, L + ' name', { max: 100 }),
+        designation: txt(g.designation, L + ' designation', { max: 80, required: isKyc }),
+        pan: isKyc ? txt(String(g.pan).toUpperCase(), L + ' PAN', { max: 10, pattern: /^[A-Z]{5}[0-9]{4}[A-Z]$/, patternMsg: `${L} PAN must look like AAAAA9999A.` }) : '',
+        din: txt(g.din, L + ' DIN', { max: 12, required: false }),
+        docs: docsIn(g.docs, dirDocs.map(d => d.id)),
+        fromDocument: bool(g.fromDocument), kyc: isKyc,
+      };
+      if (isKyc) {
+        const m = dirDocs.filter(d => d.required && !rec.docs[d.id]).map(d => d.name);
+        need(!m.length, `${L} (${rec.name}) is missing: ${m.join(', ')}.`, m);
+      }
+      rec.verified = isKyc && !!g.verified && g.verified === directorKey(rec);
+      return rec;
+    });
+    const kycd = out.directors.filter(g => g.kyc);
+    if (k.directors !== false) need(kycd.length >= min, `KYC is needed for at least ${min === 1 ? 'the ' + word : min + ' ' + word + 's'}: give a PAN and the documents for ${min === 1 ? 'them' : 'each'}. ${kycd.length} ${kycd.length === 1 ? 'has' : 'have'} them now.`);
+    need(new Set(kycd.map(g => g.pan)).size === kycd.length, `The same PAN is on two ${word} rows. List each ${word} once.`);
+
+    /* Enhanced due diligence. Time in business is derived from the date of
+       incorporation, so it cannot disagree with the certificate. None of these
+       refuses an application; they raise flags for the bank. */
+    out.monthsInBusiness = monthsSince(out.incorporationDate, now);
+    out.sourceOfFunds = app.sourceOfFunds ? oneOf(app.sourceOfFunds, FUNDS, 'Source of funds') : '';
+    if (k.sourceOfFunds !== false) need(out.sourceOfFunds, 'Say where the money for your payments comes from.');
+    /* premises: a photo of the inside, the outside, or both; at least one */
+    out.premisesPhotos = docsIn(app.premisesPhotos, ['inside', 'outside']);
+    need(Object.keys(out.premisesPhotos).length, 'Add a photo of your premises, inside or outside.');
+
+    /* What the document reader filled in, kept apart from what was submitted,
+       and every field the applicant changed afterwards, for the reviewer. */
+    out.fieldDiffs = [];
+    Object.entries(app.extractions || {}).forEach(([docId, e]) => {
+      if (!out.docs[docId] || !e || typeof e.fields !== 'object') return;
+      ['legalName', 'tradingName', 'regNumber', 'incorporationDate', 'pan', 'gstin', 'iec', 'address'].forEach(f => {
+        const read = e.fields[f];
+        if (read == null || read === '') return;
+        if (String(read).trim().toLowerCase() !== String(out[f] || '').trim().toLowerCase())
+          out.fieldDiffs.push({ docId, field: f, read: String(read).slice(0, 150), submitted: String(out[f] || '').slice(0, 150) });
+      });
+    });
+    /* registry checks the applicant ran: re-run here so the record can't claim
+       a pass for a different value than the one submitted */
+    out.checks = {};
+    Object.keys(REGISTRY).forEach(kind => {
+      const c = (app.checks || {})[kind];
+      if (!c || !c.ok) return;
+      const r = registryCheck(kind, out[REGISTRY[kind].field], out.legalName);
+      if (r.ok && r.value === String(c.value || '').toUpperCase()) out.checks[kind] = { ...r, at: typeof c.at === 'string' ? c.at.slice(0, 30) : null };
+    });
     return out;
   }
 
@@ -542,7 +736,7 @@
     run(db, a, p, ctx) {
       const offline = !!a;
       if (offline) requireCap(db, a, 'onboard.createOffline');
-      const app = readApplication(db, p.application);
+      const app = readApplication(db, p.application, ctx.now);
       const taken = db.smes.some(s => s.domainId === app.domainId) || db.logins.some(l => l.domainId === app.domainId) || app.domainId === 'AD2';
       need(!taken, `Domain ID ${app.domainId} is already in use. Choose another.`);
       const loginId = txt(String(p.loginId || 'ADMIN').toUpperCase(), 'Login ID', { max: 20, pattern: /^[A-Z0-9]{3,20}$/,
@@ -554,19 +748,46 @@
         need(/[A-Za-z]/.test(raw) && /[0-9]/.test(raw), 'Use at least one letter and one digit in the password.');
         pw = ctx.hashPassword(raw);
       }
+      /* Logins for the business's own staff. Recorded now and created at
+         approval: until then there is no customer for them to belong to.
+         Passwords are hashed here and never stored in the clear. */
+      const seenLogin = new Set([loginId]);
+      const subLogins = (db.settings.staffLogins !== false && Array.isArray(p.subLogins) ? p.subLogins : []).slice(0, 10).filter(u => u && u.loginId).map((u, i) => {
+        const sid = txt(String(u.loginId).toUpperCase(), `Staff login ${i + 1} ID`, { max: 20, pattern: /^[A-Z0-9]{3,20}$/,
+          patternMsg: 'A login ID must be 3–20 capital letters or digits.' });
+        need(!seenLogin.has(sid), `Login ID ${sid} is listed twice. Give each person their own.`);
+        seenLogin.add(sid);
+        let spw = null;
+        if (!offline && ctx.hashPassword) {
+          const raw = String(u.password || '');
+          need(raw.length >= 8 && raw.length <= 72, `Choose a password of at least 8 characters for ${sid}.`);
+          need(/[A-Za-z]/.test(raw) && /[0-9]/.test(raw), `Use at least one letter and one digit in the password for ${sid}.`);
+          spw = ctx.hashPassword(raw);
+        }
+        return { loginId: sid, name: txt(u.name, `Staff login ${i + 1} name`, { max: 100 }), ...(spw ? { pw: spw } : {}) };
+      });
       const id = nextId(db.smes, 'SME');
       const { banks, ...rest } = app;
+      /* Due-diligence flags: things the reviewer sees first and decides on. */
+      const win = Number(db.settings.newBusinessMonths) || 12, kycd = app.directors.filter(g => g.kyc);
+      const eddFlags = [
+        app.monthsInBusiness != null && app.monthsInBusiness < win ? `Incorporated ${app.monthsInBusiness} month${app.monthsInBusiness === 1 ? '' : 's'} ago — under the ${win}-month new-business window` : '',
+        app.fieldDiffs.length ? `${app.fieldDiffs.length} field${app.fieldDiffs.length === 1 ? ' differs' : 's differ'} from what was read off the documents` : '',
+        kycd.some(g => !g.verified) ? `${kycd.filter(g => !g.verified).length} of ${kycd.length} ${peopleWord(app.constitution)}s were not verified by eKYC on screen` : '',
+      ].filter(Boolean);
       /* A PAN or GSTIN already on the platform is flagged for the maker, not
          blocked: a rejected business may apply again. */
-      const dupFlags = db.smes.filter(x => x.pan === app.pan || x.gstin === app.gstin)
+      const dupFlags = db.smes.filter(x => x.pan === app.pan || (app.gstin && x.gstin === app.gstin))
         .map(x => `${x.pan === app.pan ? 'PAN' : 'GSTIN'} matches ${x.id} — ${x.tradingName || x.legalName} (${x.status})`);
       /* countries traded go through the same high-risk jurisdiction rule as payments */
       const riskFlags = riskScore(db, { countries: app.countries }).flags.map(f => f.detail);
       db.smes.push({ ...rest, id, source: offline ? 'Offline' : 'Digital',
         createdBy: offline ? actorLabel(a) : 'SME Applicant', status: 'Submitted', pendingWith: 'AD2 Maker',
-        submittedAt: ctx.now, approvedAt: null, config: null, ...(dupFlags.length ? { dupFlags } : {}), ...(riskFlags.length ? { riskFlags } : {}) });
+        submittedAt: ctx.now, approvedAt: null, config: null, ...(dupFlags.length ? { dupFlags } : {}), ...(riskFlags.length ? { riskFlags } : {}),
+        ...(eddFlags.length ? { eddFlags } : {}), ...(subLogins.length ? { subLogins } : {}) });
       if (dupFlags.length) audit(db, null, ctx.now, id, 'Duplicate check — ' + dupFlags.join('; '), true);
       if (riskFlags.length) audit(db, null, ctx.now, id, 'Country check — ' + riskFlags.join('; '), true);
+      if (eddFlags.length) audit(db, null, ctx.now, id, 'Due diligence — ' + eddFlags.join('; '), true);
       banks.forEach((b, i) => db.accounts.push({ id: nextId(db.accounts, 'BA', 3), smeId: id, holder: app.legalName, ...b,
         verifiedOn: b.verified ? ctx.now : null, primary: i === 0, balance: b.currency === 'INR' ? 25000000 : 50000 }));
       db.logins.push({ domainId: app.domainId, loginId, role: 'SME Applicant', smeId: id, name: app.contactName,
@@ -630,6 +851,14 @@
     s.approvedAt = now;
     s.approvedBy = stamp(a, now, 'approved');
     db.logins.filter(l => l.smeId === s.id && l.role === 'SME Applicant').forEach(l => { l.role = 'SME User'; });
+    /* staff logins asked for on the application; an ID taken since is skipped, never overwritten */
+    const skipped = [];
+    (s.subLogins || []).forEach(u => {
+      if (db.logins.some(l => l.domainId === s.domainId && l.loginId === u.loginId)) { skipped.push(u.loginId); return; }
+      db.logins.push({ domainId: s.domainId, loginId: u.loginId, role: 'SME User', smeId: s.id, name: u.name, demo: !u.pw, ...(u.pw ? { pw: u.pw } : {}), active: true, addedBy: 'Application ' + s.id, addedAt: now });
+      audit(db, a, now, s.id, `Login ${s.domainId}/${u.loginId} created for ${u.name}`);
+    });
+    if (skipped.length) audit(db, a, now, s.id, `Login ${skipped.join(', ')} already existed and was not created`, true);
     audit(db, a, now, s.id, `Application approved${via ? ' ' + via : ''} — ${cfg.permission}, ${cfg.currencies.join('/')}, effective ${cfg.effectiveDate}`);
     notify(db, now, { toSmeId: s.id, text: `Your application ${s.id} is approved. Trade services are now open.`, link: '#/sme/dashboard' });
   }
@@ -693,7 +922,7 @@
       need(['Submitted', 'Under Review', 'Pending Approval'].includes(s.status), 'This application is not open for queries.');
       const q = txt(p.question, 'Clarification', { max: 500 });
       s.status = 'Clarification Required'; s.pendingWith = 'SME';
-      const asked = docsAsked(p, db.onboardDocs || []);
+      const asked = docsAsked(p, onboardChecklist(db, s.constitution));
       s.query = { question: q, raisedBy: actorLabel(a), raisedAt: ctx.now, response: null, docs: asked };
       audit(db, a, ctx.now, s.id, 'Clarification requested: ' + q + (asked.length ? ' — documents: ' + asked.map(d => d.name).join(', ') : ''));
       queryCustomer(db, ctx.now, s.id, s.id, '/sme/dashboard', `AD2 needs more information on application ${s.id}`, q, asked);
@@ -825,13 +1054,11 @@
     out.currency = d.currency ? oneOf(d.currency, currencyCodes(db), 'Currency') : '';
     out.amount = forDraft ? (Number(d.amount) > 0 ? round2(Number(d.amount)) : 0) : amount(d.amount, 'Amount');
     out.debitAccountId = d.debitAccountId || '';
-    out.lcNumber = txt(d.lcNumber, 'LC number', { max: 30, required: false });
     if (forDraft) {
       out.docs = docsIn(d.docs);
       return out;
     }
-    need(out.remittanceType, 'Select a product (AIR, DIR, OTT or LC).');
-    if (out.remittanceType === 'LC') need(out.lcNumber, 'Enter the letter of credit number for an LC settlement.');
+    need(out.remittanceType, 'Select a product (AIR, DIR or OTT).');
     const dec = d.declarations || {};
     need(bool(dec.fema) && bool(dec.ofac), 'Accept the FEMA and sanctions (OFAC) declarations before submitting.');
     out.declarations = { fema: true, ofac: true, at: now };
@@ -900,9 +1127,9 @@
   /* Before a rate exists only fixed charges have an amount; a percentage
      charge is worked out when AD2 applies the rate (and would otherwise give
      the reference rate away). */
-  const pendingCharges = (s, cur) => ((s.config && s.config.charges) || []).map(c => c.basis === 'Fixed'
+  const pendingCharges = (s, cur) => withGst(((s.config && s.config.charges) || []).map(c => c.basis === 'Fixed'
     ? { name: c.name, amount: round2(c.byCurrency && c.byCurrency[cur] != null ? c.byCurrency[cur] : c.value) }
-    : { name: c.name, amount: null, pct: c.value });
+    : { name: c.name, amount: null, pct: c.value }));
   /* AD2's maker applies the rate to a bank-priced request (S1). */
   function applyMakerRate(db, a, rec, kind, req, now, recompute) {
     rec.rate = T.applyRate(db, a, rec, kind, req, now);
@@ -984,7 +1211,7 @@
       if (!existing) db.outward.unshift(o);
       const b = find(db.beneficiaries, o.beneficiaryId); if (b) b.lastUsed = ctx.now;
       const prod = productOf(db, o.remittanceType);
-      audit(db, a, ctx.now, o.id, `Outward request submitted — ${fmt(o.amount, o.currency)}, ${prod.id} (${prod.label}) under ${o.purposeCode}${o.lcNumber ? ', LC ' + o.lcNumber : ''}`);
+      audit(db, a, ctx.now, o.id, `Outward request submitted — ${fmt(o.amount, o.currency)}, ${prod.id} (${prod.label}) under ${o.purposeCode}`);
       audit(db, a, ctx.now, o.id, `Compliance check — risk ${o.risk.level} (${o.risk.score})${o.risk.flags.length ? ': ' + o.risk.flags.map(f => f.label).join(', ') : ''}`, true);
       if (o.rate.margin != null && o.rate.margin !== marginFor(db, s, o.currency)) audit(db, a, ctx.now, o.id, `Margin set to ${o.rate.margin} paise by ${a.name || a.role} within the branch band`, true);
       audit(db, a, ctx.now, o.id, o.rate.mode === 'pending' ? 'Submitted without a rate — AD2 applies the rate when verifying'
@@ -2068,7 +2295,8 @@
       return { message: `${name} added to the onboarding checklist.` };
     },
   };
-  const KYC_FIELDS = { iec: 'IEC', volumes: 'Expected import / export volumes', countries: 'Countries traded', signatories: 'Authorised signatories' };
+  const KYC_FIELDS = { iec: 'IEC', volumes: 'Expected import / export volumes', countries: 'Countries traded', signatories: 'Authorised signatories',
+    directors: 'Director / partner KYC', sourceOfFunds: 'Source of funds' };
   C['onboarding.setField'] = {
     cap: 'admin.masters',
     run(db, a, p, ctx) {
@@ -2159,7 +2387,8 @@
         db.settings.cutoff = String(p.cutoff); changes.push(`cut-off ${db.settings.cutoff} IST`);
       }
       [['steppedThresholdUsd', 1000, 1e8, 'stepped review threshold (USD)'], ['maxOpenBookings', 1, 20, 'open rate bookings per customer'], ['rateBand', 0.5, 5, 'rate revision band (%)'], ['agedDays', 1, 30, 'days before an attached position is aged'],
-       ['rfqAutoQuoteSec', 0, 3600, 'auto-quote delay (seconds, 0 = off)'], ['ibrSpreadPct', 0, 1, 'interbank spread (%)']]
+       ['rfqAutoQuoteSec', 0, 3600, 'auto-quote delay (seconds, 0 = off)'], ['ibrSpreadPct', 0, 1, 'interbank spread (%)'],
+       ['minDirectors', 1, 5, 'number of directors needing KYC'], ['newBusinessMonths', 1, 60, 'new-business window (months)']]
         .forEach(([k, lo, hi, label]) => {
           if (p[k] === undefined) return;
           const v = Number(p[k]);
@@ -2168,7 +2397,7 @@
           changes.push(`${k} ${db.settings[k] ?? '—'} → ${v}`); db.settings[k] = v;
           if (k === 'steppedThresholdUsd') delete db.settings.steppedThresholdInr;
         });
-      ['autoChecker', 'allowUnlinked', 'testLab', 'marketSim'].forEach(k => {
+      ['autoChecker', 'allowUnlinked', 'testLab', 'marketSim', 'staffLogins'].forEach(k => {
         if (p[k] === undefined) return;
         const was = !!db.settings[k];
         db.settings[k] = bool(p[k]);
@@ -2453,7 +2682,7 @@
     const id = nextId(db.smes, 'SME');
     const approved = stage !== 'applicant';
     const cur0 = prof.currencies[0];
-    const docs = {}; (db.onboardDocs || []).forEach(d => { docs[d.id] = labDoc(`${domainId}-${d.id}.pdf`, now); });
+    const docs = {}; onboardChecklist(db, prof.constitution).forEach(d => { docs[d.id] = labDoc(`${domainId}-${d.id}.pdf`, now); });
     const s = { id, legalName: prof.legalName + suffix, tradingName: prof.tradingName + suffix, constitution: prof.constitution,
       incorporationDate: '2017-06-15', regNumber: `U${String(10000 + n)}${prof.state}2017PTC${String(100000 + n * 7)}`, country: 'India',
       address: `Plot ${10 + (n % 80)}, Industrial Area, ${prof.city}`, domainId, ad2Name: 'AD2 Trade Services', category: 'SME',
@@ -2560,7 +2789,6 @@
             beneficiaryBankCountry: bene.bankCountry, beneficiaryAccount: bene.accountNumber, swift: bene.swift,
             referenceNumber: 'LAB-' + seq(db, 'lab'), executionDate: ymd(addDays(now, 2)), remittanceType: prod, purposeCode: purpose,
             currency: cur, amount: amt, debitAccountId: acc.id, rate: { mode: 'booked', bookedAt: now },
-            lcNumber: prod === 'LC' ? 'LC/' + now.slice(2, 4) + '/' + seq(db, 'lab') : '',
             docs: docsFor(prod, purpose, amt * rate), allocations: bill ? [{ billId: bill.id, amount: amt }] : [], declarations: dec } });
           const note = { note: 'Generated by the test data lab' };
           if (stages > 1) run('outward.verify', LAB.maker, { id: r.id, checks: { documents: true, sanctions: true, purpose: true, beneficiary: true }, ...note });
@@ -2569,7 +2797,7 @@
         };
         const fb = freeBills();
         outward('DIR', 'S0102', fb[0], 1);
-        outward('LC', 'S0101', fb[1], 2);
+        outward('DIR', 'S0102', fb[1], 2);
         outward('AIR', 'S0101', null, 3);
       }
       if (pm.exportSide) {
@@ -2641,11 +2869,17 @@
     branchScope: l.branchScope || null, agentName: l.agentName || null,
     demo: !!l.demo, active: l.active !== false, test: !!l.test, addedAt: l.addedAt || null, limitUsd: l.limitUsd ?? null,
     tradingName: (smeOf(db, l.smeId) || {}).tradingName || '' });
-  const MASTER_KEYS = ['version', 'rev', 'currencies', 'constitutions', 'purposeCodes', 'products', 'docPolicy', 'goodsCodes',
+  const MASTER_KEYS = ['version', 'rev', 'currencies', 'constitutions', 'countries', 'purposeCodes', 'products', 'docPolicy', 'goodsCodes',
     'inwardPurposes', 'disposalOptions', 'testSmes', 'capabilities', 'roles', 'chargeCategories', 'onboardDocs', 'settings', 'ratePresets', 'purposeDocRules'];
   const BUSINESS_KEYS = ['smes', 'accounts', 'beneficiaries', 'bills', 'outward', 'inward', 'disposals', 'allocations', 'jobs', 'audit', 'notifications', 'emails'];
 
   function scopeState(db, who) {
+    const out = scopeAll(db, who);
+    /* staff-login password hashes never leave the server, whoever asks */
+    (out.smes || []).forEach(s => { if (s.subLogins) s.subLogins = s.subLogins.map(({ pw, ...u }) => u); });
+    return out;
+  }
+  function scopeAll(db, who) {
     const out = {};
     MASTER_KEYS.forEach(k => { if (db[k] !== undefined) out[k] = clone(db[k]); });
     let a = null;
@@ -2703,7 +2937,7 @@
     X.scope(out, db, a, 'trade');
     out.rateDesk = out.rateDesk.filter(r => ['REM', 'INW'].includes(r.product)).map(r => ({ product: r.product, currency: r.currency, status: r.status }));
     out.smes = clone(db.smes.filter(s => s.id === sid)).map(s => {
-      delete s.notes; delete s.pendingConfig; delete s.reviewedBy; delete s.dupFlags; delete s.riskFlags;
+      delete s.notes; delete s.pendingConfig; delete s.reviewedBy; delete s.dupFlags; delete s.riskFlags; delete s.eddFlags; delete s.fieldDiffs;
       if (s.config) {
         delete s.config.remarks;
         const live = smeOf(db, s.id);
@@ -2747,8 +2981,8 @@
 
   return {
     EngineError, freshState, execute, scopeState, publicStatus, resolveActor,
-    checklist, onboardChecklist, SEGREGATION_PAIRS, capCommands: () => Object.entries(C).filter(([, d]) => d.cap).reduce((m, [k, d]) => ((m[d.cap] = m[d.cap] || []).push(k), m), {}),
-    purposesFor, marginFor, customerRate, chargesFor, billAvailable, perm, can,
+    checklist, onboardChecklist, registryCheck, signatoryCheck, signatoryKey, directorCheck, directorKey, extractOnboard, peopleWord, minPeople, needsRegNumber, needsGstin, FUNDS, SEGREGATION_PAIRS, capCommands: () => Object.entries(C).filter(([, d]) => d.cap).reduce((m, [k, d]) => ((m[d.cap] = m[d.cap] || []).push(k), m), {}),
+    purposesFor, marginFor, customerRate, chargesFor, withGst, billAvailable, perm, can,
     actorKey, actorLabel, smePendingWith, OPEN, COMMANDS: Object.keys(C), refreshDemoDeals: T.refreshDemoDeals,
     /* read-only treasury views, shared by every screen so they agree */
     treasury: { steppedInr: T.steppedInr, RATE_MODES: T.RATE_MODES, MAX_PRESETS: T.MAX_PRESETS, PRESET_OPTIONS: T.PRESET_OPTIONS, rateTerms: T.rateTerms, howTo: T.howTo, usdOf: T.usdOf, usdOfStrict: T.usdOfStrict, rfqStatus: T.rfqStatus, priceRate: T.priceRate, ibrQuote: T.ibrQuote, deskRate: T.deskRate, cardOf: T.cardOf, positionStatus: T.positionStatus, coverState: T.coverState, linkState: T.linkState, uncovered: T.uncovered, live: T.live,

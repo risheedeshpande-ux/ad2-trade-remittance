@@ -125,7 +125,7 @@ const SCREENS = [
  { g:'Administration', id:'ADM-00', name:'Dashboard — administrator', route:'#/ad2/dashboard', as:'AD2:ADMIN',
    note:'Controls in force, platform activity and recent configuration changes. The Administrator holds no transaction authority.' },
  { g:'Administration', id:'ADM-01', name:'Purpose codes', route:'#/ad2/admin/purpose', as:'AD2:ADMIN',
-   note:'The workbook’s 111 purpose codes by product, LC added on review, and the inward (disposal) purposes.' },
+   note:'The workbook’s 111 purpose codes by product, and the inward (disposal) purposes.' },
  { g:'Administration', id:'ADM-02', name:'Document policy', route:'#/ad2/admin/docs', as:'AD2:ADMIN',
    note:'Documents per product and when each is required — always, for goods, above a threshold, or when knocking off bills.' },
  { g:'Administration', id:'ADM-03', name:'Compliance rules', route:'#/ad2/admin/compliance', as:'AD2:ADMIN',
